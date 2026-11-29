@@ -97,6 +97,13 @@ only your PC needs (its hardware, apps, startup programs) go in `hypr/local.lua`
   DM Sans, IBM Plex Sans, Space Grotesk, Orbitron, Monoton, JetBrains Mono, Fredoka
 - Steam helper: `vendor/ugos-steam` (built into `bin/tide-steam`)
 
+## License
+
+Tide is free software under the [GNU General Public License v3.0](LICENSE): use it,
+change it and share it as you like. If you share a changed version, it stays under
+GPL-3.0 with its source available, the same licence SilentSDDM uses. Fonts and other
+third-party parts keep their own licences, listed under Credits.
+
 ## Support
 
 Tide is free and stays free. If it's useful to you and you'd like to say thanks, you
