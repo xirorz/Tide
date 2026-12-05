@@ -4,6 +4,7 @@
 import QtQuick
 import Quickshell
 import Quickshell.Wayland
+import "components"
 import "services"
 import "widgets"
 import "games"
@@ -94,6 +95,12 @@ ShellRoot {
     Variants {
         model: Park.parked || Park.preview ? Quickshell.screens : []
         ParkScreen {}
+    }
+
+    // monitor identify badges (Settings → Monitors → Identify): click-through over every screen
+    Variants {
+        model: IslandState.identifyMonitors ? Quickshell.screens : []
+        MonitorIdentifyOverlay {}
     }
 
     // the game launcher (Mod+G): full screen on the main monitor while open

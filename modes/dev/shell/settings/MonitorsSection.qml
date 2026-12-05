@@ -4,10 +4,12 @@ import Quickshell
 import Quickshell.Io
 import ".."
 import "../components"
+import "../components/Icons.js" as Icons
+import "../services"
 
-// Settings → Monitors. A draft of every screen (from hyprctl): drag them to match
-// the desk (they snap edge to edge), pick resolution, refresh rate, scale and
-// rotation from each screen's real modes, and the main screen (bar and island).
+// Settings → Monitors. A draft of every screen (from hyprctl): drag them anywhere around
+// each other (they snap edge to edge with alignment guides and close gaps), pick resolution,
+// refresh rate, scale and rotation from each screen's real modes, and the main screen.
 // Apply pushes it to Hyprland live and asks to keep it; without Keep it goes back
 // to how it was after 15 seconds. Keep saves ~/.config/hypr/monitors.conf.
 ColumnLayout {
@@ -21,7 +23,8 @@ ColumnLayout {
     property string pendingMain: ""
     property bool confirming: false
     property int countdown: 15
-    Component.onDestruction: if (confirming) undo()
+    Component.onDestruction: { if (confirming) undo(); IslandState.hideIdentify(); }
+    onSelChanged: if (IslandState.identifyMonitors) IslandState.identifySelected = sel
 
     readonly property var selMon: draft.find(m => m.name === sel) || draft[0] || null
     readonly property bool changed: JSON.stringify(strip(draft)) !== JSON.stringify(strip(live)) || mainName !== Theme.monitor
@@ -75,21 +78,46 @@ ColumnLayout {
                     for (const r in modes) modes[r].sort((a, b) => b - a);
                     const sv = mo.saved[m.name] || {};
                     return {
-                        name: m.name, desc: m.description || m.model || "",
+                        name: m.name, model: m.model || "", desc: m.description || m.model || "",
                         w: m.width, h: m.height, hz: mo.hzText(m.refreshRate),
                         x: m.x, y: m.y, scale: m.scale, transform: m.transform,
                         vrr: sv.vrr !== undefined ? Number(sv.vrr) : 0,
                         bitdepth: sv.bitdepth !== undefined ? Number(sv.bitdepth) : (String(m.currentFormat).indexOf("2101010") >= 0 ? 10 : 8),
                         cm: sv.cm || m.colorManagementPreset || "srgb",
                         sdrbrightness: Number(m.sdrBrightness || 1), sdrsaturation: Number(m.sdrSaturation || 1),
-                        modes: modes
+                        modes: modes, idx: 0
                     };
                 });
+                const existingIdx = {};
+                for (const prev of mo.live) if (prev.idx) existingIdx[prev.name] = prev.idx;
+                l.sort((a, b) => (a.x - b.x) || (a.y - b.y) || a.name.localeCompare(b.name));
+                const seen = {};
+                const canReuse = l.length > 0 && l.every(m => {
+                    const id = existingIdx[m.name];
+                    if (!id || id < 1 || id > l.length || seen[id]) return false;
+                    seen[id] = true;
+                    return true;
+                });
+                for (let i = 0; i < l.length; i++) l[i].idx = canReuse ? existingIdx[l[i].name] : (i + 1);
                 mo.live = l;
                 if (!mo.confirming) mo.draft = mo.clone(l);
                 if (!mo.sel && l.length) mo.sel = (l.find(m => m.name === Theme.monitor) || l[0]).name;
             }
         }
+    }
+
+    function identify() {
+        const info = {};
+        for (const m of mo.draft) {
+            info[m.name] = {
+                num: m.idx,
+                name: m.name,
+                model: m.model || "",
+                res: m.w + " × " + m.h + " · " + Math.round(m.hz) + " Hz",
+                main: m.name === mo.mainName
+            };
+        }
+        IslandState.showIdentify(info, mo.sel);
     }
 
     function setField(name, patch) {
@@ -101,40 +129,235 @@ ColumnLayout {
             const rates = m.modes[m.w + "x" + m.h] || [];
             if (rates.indexOf(m.hz) < 0) m.hz = rates[0];
         }
-        const overlaps = d.some(o => o.name !== name && m.x < o.x + lw(o) && m.x + lw(m) > o.x && m.y < o.y + lh(o) && m.y + lh(m) > o.y);
-        draft = overlaps ? arrange(d, name) : d;
+        const overlaps = d.some(o => o.name !== name && overlapsRect(m.x, m.y, lw(m), lh(m), o.x, o.y, lw(o), lh(o)));
+        draft = (overlaps || !isConnected(d)) ? arrange(d, name) : d;
     }
 
     // size on the desk (logical pixels: scale and rotation applied)
     function lw(m) { return Math.round((m.transform % 2 ? m.h : m.w) / m.scale); }
     function lh(m) { return Math.round((m.transform % 2 ? m.w : m.h) / m.scale); }
 
-    // snap the moved screen to the nearest edge of another one, keep the rest apart,
-    // then move everything so the top-left screen sits at 0,0
-    function arrange(d, moved) {
-        const m = d.find(x => x.name === moved);
-        const others = d.filter(x => x.name !== moved);
-        if (m && others.length) {
-            let best = null;
-            for (const o of others) {
-                const cands = [
-                    [o.x + lw(o), o.y], [o.x - lw(m), o.y], [o.x, o.y + lh(o)], [o.x, o.y - lh(m)],
-                    [o.x + lw(o), o.y + (lh(o) - lh(m)) / 2], [o.x - lw(m), o.y + (lh(o) - lh(m)) / 2],
-                    [o.x + lw(o), o.y + lh(o) - lh(m)], [o.x - lw(m), o.y + lh(o) - lh(m)],
-                    [o.x + (lw(o) - lw(m)) / 2, o.y + lh(o)], [o.x + (lw(o) - lw(m)) / 2, o.y - lh(m)]
-                ];
-                for (const c of cands) {
-                    const dist = Math.hypot(c[0] - m.x, c[1] - m.y);
-                    const overlaps = others.some(p => c[0] < p.x + lw(p) && c[0] + lw(m) > p.x && c[1] < p.y + lh(p) && c[1] + lh(m) > p.y);
-                    if (!overlaps && (!best || dist < best.d)) best = { x: c[0], y: c[1], d: dist };
+    function overlapsRect(ax, ay, aw, ah, bx, by, bw, bh) {
+        return ax < bx + bw && ax + aw > bx && ay < by + bh && ay + ah > by;
+    }
+    function touchingRect(ax, ay, aw, ah, bx, by, bw, bh) {
+        const horiz = (ay + ah === by || by + bh === ay) && Math.min(ax + aw, bx + bw) > Math.max(ax, bx);
+        const vert = (ax + aw === bx || bx + bw === ax) && Math.min(ay + ah, by + bh) > Math.max(ay, by);
+        return horiz || vert;
+    }
+    function touching(a, b) {
+        return touchingRect(a.x, a.y, lw(a), lh(a), b.x, b.y, lw(b), lh(b));
+    }
+    function componentsOf(list) {
+        const comps = [];
+        const seen = new Set();
+        for (let start = 0; start < list.length; start++) {
+            if (seen.has(start)) continue;
+            seen.add(start);
+            const queue = [start];
+            const comp = [];
+            for (let qi = 0; qi < queue.length; qi++) {
+                const i = queue[qi];
+                comp.push(list[i]);
+                for (let j = 0; j < list.length; j++) {
+                    if (!seen.has(j) && touching(list[i], list[j])) {
+                        seen.add(j);
+                        queue.push(j);
+                    }
                 }
             }
-            if (best) { m.x = Math.round(best.x); m.y = Math.round(best.y); }
+            comps.push(comp);
         }
-        const minX = Math.min(...d.map(x => x.x)), minY = Math.min(...d.map(x => x.y));
-        for (const x of d) { x.x -= minX; x.y -= minY; }
-        return d;
+        return comps;
     }
+    function isConnected(list) { return list.length <= 1 || componentsOf(list).length === 1; }
+
+    function edgeTouchSpan(aPos, aLen, bPos, bLen) {
+        return Math.min(aPos + aLen, bPos + bLen) - Math.max(aPos, bPos);
+    }
+    function snapGuide(raw, guides, isValid, magnet) {
+        let best = null, bestDist = magnet + 1;
+        for (const g of guides) {
+            if (!isValid(g)) continue;
+            const d = Math.abs(g - raw);
+            if (d < bestDist) { bestDist = d; best = g; }
+        }
+        return best !== null ? best : raw;
+    }
+
+    function snapTo(m, others, tx, ty) {
+        const mw = lw(m), mh = lh(m);
+        if (!others.length) return { x: Math.round(tx), y: Math.round(ty) };
+        const minOX = Math.min(...others.map(o => o.x));
+        const maxOR = Math.max(...others.map(o => o.x + lw(o)));
+        const minOY = Math.min(...others.map(o => o.y));
+        const maxOB = Math.max(...others.map(o => o.y + lh(o)));
+        const horizGuides = [Math.round((minOX + maxOR - mw) / 2)];
+        const vertGuides = [Math.round((minOY + maxOB - mh) / 2)];
+        for (const o of others) {
+            const ow = lw(o), oh = lh(o);
+            horizGuides.push(o.x, o.x + ow - mw, Math.round(o.x + (ow - mw) / 2), Math.round(o.x + ow - mw / 2));
+            vertGuides.push(o.y, o.y + oh - mh, Math.round(o.y + (oh - mh) / 2), Math.round(o.y + oh - mh / 2));
+        }
+
+        const rawCands = [];
+        function validHoriz(gx, cy) {
+            return others.some(q => (cy + mh === q.y || q.y + lh(q) === cy)
+                && edgeTouchSpan(gx, mw, q.x, lw(q)) >= Math.min(120, Math.round(Math.min(mw, lw(q)) * 0.25)));
+        }
+        function validVert(cx, gy) {
+            return others.some(q => (cx + mw === q.x || q.x + lw(q) === cx)
+                && edgeTouchSpan(gy, mh, q.y, lh(q)) >= Math.min(120, Math.round(Math.min(mh, lh(q)) * 0.25)));
+        }
+        function pushHorizEdge(rawX, cy) {
+            const gx = snapGuide(rawX, horizGuides, g => validHoriz(g, cy), 180);
+            if (!others.some(p => overlapsRect(gx, cy, mw, mh, p.x, p.y, lw(p), lh(p)))) {
+                rawCands.push([gx, cy]);
+                return;
+            }
+            rawCands.push([rawX, cy]);
+            for (const p of others) {
+                if (overlapsRect(gx, cy, mw, mh, p.x, p.y, lw(p), lh(p))) rawCands.push([p.x - mw, cy], [p.x + lw(p), cy]);
+            }
+        }
+        function pushVertEdge(cx, rawY) {
+            const gy = snapGuide(rawY, vertGuides, g => validVert(cx, g), 180);
+            if (!others.some(p => overlapsRect(cx, gy, mw, mh, p.x, p.y, lw(p), lh(p)))) {
+                rawCands.push([cx, gy]);
+                return;
+            }
+            rawCands.push([cx, rawY]);
+            for (const p of others) {
+                if (overlapsRect(cx, gy, mw, mh, p.x, p.y, lw(p), lh(p))) rawCands.push([cx, p.y - mh], [cx, p.y + lh(p)]);
+            }
+        }
+
+        for (const o of others) {
+            const ow = lw(o), oh = lh(o);
+            const minTouchH = Math.min(120, Math.round(Math.min(mw, ow) * 0.25));
+            const minTouchV = Math.min(120, Math.round(Math.min(mh, oh) * 0.25));
+            const loX = o.x - mw + minTouchH, hiX = o.x + ow - minTouchH;
+            const loY = o.y - mh + minTouchV, hiY = o.y + oh - minTouchV;
+            const rawX = Math.max(loX, Math.min(hiX, Math.round(tx)));
+            const rawY = Math.max(loY, Math.min(hiY, Math.round(ty)));
+
+            pushHorizEdge(rawX, o.y - mh);
+            pushHorizEdge(rawX, o.y + oh);
+            pushVertEdge(o.x - mw, rawY);
+            pushVertEdge(o.x + ow, rawY);
+
+            rawCands.push(
+                [o.x + ow, o.y], [o.x - mw, o.y], [o.x, o.y + oh], [o.x, o.y - mh],
+                [o.x + ow, o.y + (oh - mh) / 2], [o.x - mw, o.y + (oh - mh) / 2],
+                [o.x + ow, o.y + oh - mh], [o.x - mw, o.y + oh - mh],
+                [o.x + (ow - mw) / 2, o.y + oh], [o.x + (ow - mw) / 2, o.y - mh]
+            );
+        }
+        rawCands.push(
+            [Math.round((minOX + maxOR - mw) / 2), minOY - mh],
+            [Math.round((minOX + maxOR - mw) / 2), maxOB],
+            [minOX - mw, Math.round((minOY + maxOB - mh) / 2)],
+            [maxOR, Math.round((minOY + maxOB - mh) / 2)]
+        );
+
+        let bestTouch = null, bestAny = null;
+        for (const c of rawCands) {
+            const rx = Math.round(c[0]), ry = Math.round(c[1]);
+            if (others.some(p => overlapsRect(rx, ry, mw, mh, p.x, p.y, lw(p), lh(p)))) continue;
+            const d = Math.hypot(rx - tx, ry - ty);
+            const touches = others.some(p => touchingRect(rx, ry, mw, mh, p.x, p.y, lw(p), lh(p)));
+            if (touches && (!bestTouch || d < bestTouch.d)) bestTouch = { x: rx, y: ry, d: d };
+            if (!bestAny || d < bestAny.d) bestAny = { x: rx, y: ry, d: d };
+        }
+        const pick = bestTouch || bestAny;
+        return pick ? { x: pick.x, y: pick.y } : { x: Math.round(tx), y: Math.round(ty) };
+    }
+
+    function compactComponents(others) {
+        const origMinX = Math.min(...others.map(o => o.x));
+        const origMaxR = Math.max(...others.map(o => o.x + lw(o)));
+        const origMinY = Math.min(...others.map(o => o.y));
+        const origMaxB = Math.max(...others.map(o => o.y + lh(o)));
+        const origCx = (origMinX + origMaxR) / 2;
+        const origCy = (origMinY + origMaxB) / 2;
+
+        const comps = componentsOf(others);
+        if (comps.length <= 1) return { list: others.map(o => Object.assign({}, o)), shiftX: 0, shiftY: 0 };
+
+        comps.sort((a, b) => (b.length - a.length)
+            || (Math.min(...a.map(x => x.y)) - Math.min(...b.map(x => x.y)))
+            || (Math.min(...a.map(x => x.x)) - Math.min(...b.map(x => x.x))));
+        const placed = comps[0].map(o => Object.assign({}, o));
+        const rem = comps.slice(1).map(c => c.map(o => Object.assign({}, o)));
+        while (rem.length > 0) {
+            let bestStep = null;
+            for (let ci = 0; ci < rem.length; ci++) {
+                const comp = rem[ci];
+                for (const u of comp) {
+                    const target = snapTo(u, placed, u.x, u.y);
+                    const dx = target.x - u.x, dy = target.y - u.y;
+                    const overlaps = comp.some(v => placed.some(q => overlapsRect(v.x + dx, v.y + dy, lw(v), lh(v), q.x, q.y, lw(q), lh(q))));
+                    const dist = Math.hypot(dx, dy);
+                    if (!overlaps && (!bestStep || dist < bestStep.d)) bestStep = { ci: ci, dx: dx, dy: dy, d: dist };
+                }
+            }
+            if (!bestStep) {
+                const comp = rem[0];
+                const cMinX = Math.min(...comp.map(v => v.x)), cMinY = Math.min(...comp.map(v => v.y));
+                const cW = Math.max(...comp.map(v => v.x + lw(v))) - cMinX;
+                const pMaxR = Math.max(...placed.map(q => q.x + lw(q)));
+                bestStep = { ci: 0, dx: pMaxR - cMinX, dy: placed[0].y - cMinY, d: 0 };
+                if (cW <= 0) bestStep = { ci: 0, dx: 0, dy: 0, d: 0 };
+            }
+            const chosen = rem.splice(bestStep.ci, 1)[0];
+            for (const v of chosen) { v.x += bestStep.dx; v.y += bestStep.dy; placed.push(v); }
+        }
+        const newMinX = Math.min(...placed.map(o => o.x));
+        const newMaxR = Math.max(...placed.map(o => o.x + lw(o)));
+        const newMinY = Math.min(...placed.map(o => o.y));
+        const newMaxB = Math.max(...placed.map(o => o.y + lh(o)));
+        return {
+            list: placed,
+            shiftX: (newMinX + newMaxR) / 2 - origCx,
+            shiftY: (newMinY + newMaxB) / 2 - origCy
+        };
+    }
+
+    // snap the moved screen to a touching edge of the remaining screens (supporting full
+    // 2D continuous edge sliding, magnetic alignment detents, and gap compaction when
+    // pulling a middle screen splits a row), optionally shifting top-left to 0,0
+    function arrangeLayout(d, moved, normalize) {
+        const origOrder = d.map(x => x.name);
+        const src = d.map(x => Object.assign({}, x));
+        const m = src.find(x => x.name === moved);
+        const others = src.filter(x => x.name !== moved);
+        let result = src;
+        if (m && others.length) {
+            let cand = null;
+            if (isConnected(others)) {
+                const p1 = snapTo(m, others, m.x, m.y);
+                const m1 = Object.assign({}, m, { x: p1.x, y: p1.y });
+                const opt1 = others.map(o => Object.assign({}, o)).concat([m1]);
+                if (isConnected(opt1)) cand = opt1;
+            }
+            if (!cand) {
+                const comp = compactComponents(others);
+                const p2 = snapTo(m, comp.list, m.x + comp.shiftX, m.y + comp.shiftY);
+                const m2 = Object.assign({}, m, { x: p2.x, y: p2.y });
+                cand = comp.list.concat([m2]);
+            }
+            result = cand;
+        }
+        if (normalize && result.length) {
+            const minX = Math.min(...result.map(x => x.x));
+            const minY = Math.min(...result.map(x => x.y));
+            for (const x of result) { x.x -= minX; x.y -= minY; }
+        }
+        const byName = {};
+        for (const item of result) byName[item.name] = item;
+        return { list: origOrder.map(n => byName[n]) };
+    }
+    function arrange(d, moved) { return arrangeLayout(d, moved, true).list; }
 
     // ---------- applying ----------
     function luaFor(m) {
@@ -144,7 +367,7 @@ ColumnLayout {
                ", sdrbrightness = " + m.sdrbrightness + ", sdrsaturation = " + m.sdrsaturation + " })";
     }
     function push(list) {
-        for (const m of list) Quickshell.execDetached(["hyprctl", "eval", luaFor(m)]);
+        if (list.length) Quickshell.execDetached(["hyprctl", "eval", list.map(luaFor).join("\n")]);
     }
     property var before: []
     function apply() {
@@ -192,12 +415,49 @@ ColumnLayout {
     }
 
     // ---------- layout ----------
-    Heading { text: "Monitors"; sub: "Drag the screens to match your desk. Where they touch is where your mouse crosses over." }
+    RowLayout {
+        Layout.fillWidth: true
+        spacing: Theme.s(12)
+        Heading {
+            Layout.fillWidth: true
+            text: "Monitors"
+            sub: "Drag screens anywhere around each other — side by side, stacked, or centered on top. Where they touch is where your mouse crosses over."
+        }
+        HoverButton {
+            implicitWidth: idRow.implicitWidth + Theme.s(24)
+            implicitHeight: Theme.s(36)
+            radius: Theme.s(10)
+            hoverFill: false
+            color: IslandState.identifyMonitors ? Theme.accentSoft : hovered ? Theme.white(0.14) : Theme.white(0.08)
+            border.width: 1
+            border.color: IslandState.identifyMonitors ? Theme.accentLine : Theme.white(0.1)
+            onClicked: mo.identify()
+            Row {
+                id: idRow
+                anchors.centerIn: parent
+                spacing: Theme.s(7)
+                Icon {
+                    anchors.verticalCenter: parent.verticalCenter
+                    path: Icons.shotScreen
+                    size: Theme.s(14)
+                    color: IslandState.identifyMonitors ? Theme.accent : Theme.text2
+                }
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "Identify"
+                    color: IslandState.identifyMonitors ? Theme.accent : Theme.text
+                    font.family: Theme.sans
+                    font.pixelSize: Theme.s(12)
+                    font.weight: Font.Medium
+                }
+            }
+        }
+    }
 
     Rectangle {
         id: desk
         Layout.fillWidth: true
-        implicitHeight: Theme.s(260)
+        implicitHeight: Theme.s(340)
         radius: Theme.s(18)
         color: Qt.rgba(0, 0, 0, 0.3)
         border.width: 1; border.color: Theme.white(0.07)
@@ -211,14 +471,50 @@ ColumnLayout {
                 for (let x = 10; x < width; x += 20) for (let y = 10; y < height; y += 20) c.fillRect(x, y, 1, 1);
             }
         }
-        // fit every screen with some room around
+        // fit every screen with drag room above/below rows and left/right of columns
         readonly property real minX: mo.draft.length ? Math.min(...mo.draft.map(m => m.x)) : 0
         readonly property real minY: mo.draft.length ? Math.min(...mo.draft.map(m => m.y)) : 0
         readonly property real spanW: mo.draft.length ? Math.max(...mo.draft.map(m => m.x + mo.lw(m))) - minX : 1
         readonly property real spanH: mo.draft.length ? Math.max(...mo.draft.map(m => m.y + mo.lh(m))) - minY : 1
-        readonly property real k: Math.max(0.01, Math.min((width - 120) / Math.max(1, spanW), (height - 80) / Math.max(1, spanH)))
+        readonly property real maxW: mo.draft.length ? Math.max(...mo.draft.map(m => mo.lw(m))) : 1
+        readonly property real maxH: mo.draft.length ? Math.max(...mo.draft.map(m => mo.lh(m))) : 1
+        readonly property real fitW: mo.draft.length > 1 && spanW < maxW * 1.5 ? spanW + maxW * 1.8 : spanW
+        readonly property real fitH: mo.draft.length > 1 && spanH < maxH * 1.5 ? spanH + maxH * 2.0 : spanH
+        readonly property real k: Math.max(0.01, Math.min((width - Theme.s(64)) / Math.max(1, fitW), (height - Theme.s(36)) / Math.max(1, fitH)))
         readonly property real ox: (width - spanW * k) / 2
         readonly property real oy: (height - spanH * k) / 2
+        property var dragPreview: null
+        function updatePreview(item) {
+            const nx = Math.round((item.x - ox) / k + minX);
+            const ny = Math.round((item.y - oy) / k + minY);
+            const d = mo.clone(mo.draft);
+            const m = d.find(v => v.name === item.modelData.name);
+            if (!m) return;
+            m.x = nx; m.y = ny;
+            const res = mo.arrangeLayout(d, m.name, false);
+            dragPreview = { moved: m.name, list: res.list };
+        }
+
+        // live snap preview while dragging
+        Repeater {
+            model: desk.dragPreview ? desk.dragPreview.list : []
+            delegate: Rectangle {
+                required property var modelData
+                readonly property bool isMoved: desk.dragPreview && modelData.name === desk.dragPreview.moved
+                readonly property var orig: mo.draft.find(m => m.name === modelData.name)
+                readonly property bool neighborMoved: !isMoved && orig && (orig.x !== modelData.x || orig.y !== modelData.y)
+                visible: isMoved || neighborMoved
+                z: 0
+                x: desk.ox + (modelData.x - desk.minX) * desk.k
+                y: desk.oy + (modelData.y - desk.minY) * desk.k
+                width: mo.lw(modelData) * desk.k
+                height: mo.lh(modelData) * desk.k
+                radius: Theme.s(10)
+                color: isMoved ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.14) : Theme.white(0.05)
+                border.width: isMoved ? 2 : 1
+                border.color: isMoved ? Theme.accent : Theme.white(0.32)
+            }
+        }
 
         Repeater {
             model: mo.draft
@@ -227,8 +523,11 @@ ColumnLayout {
                 required property var modelData
                 readonly property bool picked: mo.sel === modelData.name
                 property bool dragging: false
+                z: dragging ? 10 : (picked ? 2 : 1)
                 Binding { target: scr; property: "x"; when: !scr.dragging; value: desk.ox + (scr.modelData.x - desk.minX) * desk.k; restoreMode: Binding.RestoreNone }
                 Binding { target: scr; property: "y"; when: !scr.dragging; value: desk.oy + (scr.modelData.y - desk.minY) * desk.k; restoreMode: Binding.RestoreNone }
+                onXChanged: if (dragging) desk.updatePreview(scr)
+                onYChanged: if (dragging) desk.updatePreview(scr)
                 width: mo.lw(modelData) * desk.k
                 height: mo.lh(modelData) * desk.k
                 radius: Theme.s(10)
@@ -237,12 +536,26 @@ ColumnLayout {
                 border.color: picked ? Theme.accent : Theme.white(0.22)
                 Behavior on x { enabled: !scr.dragging && !Theme.reduceMotion; NumberAnimation { duration: Theme.durHover; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.standard } }
                 Behavior on y { enabled: !scr.dragging && !Theme.reduceMotion; NumberAnimation { duration: Theme.durHover; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.standard } }
+                Rectangle {
+                    x: Theme.s(8); y: Theme.s(8)
+                    width: Theme.s(20); height: Theme.s(20); radius: Theme.s(6)
+                    color: scr.picked ? Theme.accent : Theme.white(0.14)
+                    Text {
+                        anchors.centerIn: parent
+                        text: String(scr.modelData.idx || "")
+                        color: scr.picked ? Theme.ink : Theme.text
+                        font.family: Theme.mono
+                        font.pixelSize: Theme.s(11)
+                        font.weight: Font.Bold
+                    }
+                }
                 Column {
                     anchors.centerIn: parent
+                    width: Math.max(0, parent.width - Theme.s(12))
                     spacing: Theme.s(3)
-                    Text { anchors.horizontalCenter: parent.horizontalCenter; text: scr.modelData.name; color: Theme.text; font.family: Theme.sans; font.pixelSize: Theme.s(13); font.weight: Font.DemiBold }
-                    Text { anchors.horizontalCenter: parent.horizontalCenter; text: scr.modelData.w + " × " + scr.modelData.h + " · " + Math.round(scr.modelData.hz) + " Hz"; color: Theme.text2; font.family: Theme.mono; font.pointSize: Theme.sf(7.875) }
-                    Text { visible: scr.modelData.name === mo.mainName; anchors.horizontalCenter: parent.horizontalCenter; text: "Main"; color: Theme.accent; font.family: Theme.sans; font.pointSize: Theme.sf(7.875); font.weight: Font.DemiBold }
+                    Text { width: parent.width; horizontalAlignment: Text.AlignHCenter; elide: Text.ElideRight; text: scr.modelData.name; color: Theme.text; font.family: Theme.sans; font.pixelSize: Theme.s(13); font.weight: Font.DemiBold }
+                    Text { width: parent.width; horizontalAlignment: Text.AlignHCenter; elide: Text.ElideRight; text: scr.modelData.w + " × " + scr.modelData.h + " · " + Math.round(scr.modelData.hz) + " Hz"; color: Theme.text2; font.family: Theme.mono; font.pointSize: Theme.sf(7.875) }
+                    Text { visible: scr.modelData.name === mo.mainName; width: parent.width; horizontalAlignment: Text.AlignHCenter; elide: Text.ElideRight; text: "Main"; color: Theme.accent; font.family: Theme.sans; font.pointSize: Theme.sf(7.875); font.weight: Font.DemiBold }
                 }
                 MouseArea {
                     anchors.fill: parent
@@ -250,13 +563,18 @@ ColumnLayout {
                     cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
                     drag.target: scr
                     drag.threshold: 4
+                    drag.minimumX: -scr.width * 0.4
+                    drag.maximumX: desk.width - scr.width * 0.6
+                    drag.minimumY: -scr.height * 0.5
+                    drag.maximumY: desk.height - scr.height * 0.5
                     onPressed: mo.sel = scr.modelData.name
                     drag.onActiveChanged: {
-                        if (drag.active) { scr.dragging = true; return; }
-                        // dropped: back to desk pixels, then snap
+                        if (drag.active) { scr.dragging = true; desk.updatePreview(scr); return; }
+                        // dropped: back to desk pixels, clear preview, then snap
                         const nx = Math.round((scr.x - desk.ox) / desk.k + desk.minX);
                         const ny = Math.round((scr.y - desk.oy) / desk.k + desk.minY);
                         scr.dragging = false;
+                        desk.dragPreview = null;
                         const d = mo.clone(mo.draft);
                         const m = d.find(v => v.name === scr.modelData.name);
                         m.x = nx; m.y = ny;
@@ -273,7 +591,7 @@ ColumnLayout {
         SRow {
             label: mo.selMon ? mo.selMon.name : ""
             sub: mo.selMon ? mo.selMon.desc : ""
-            Text { text: mo.selMon ? mo.lw(mo.selMon) + " × " + mo.lh(mo.selMon) + " on the desk" : ""; color: Theme.muted; font.family: Theme.sans; font.pixelSize: Theme.s(12) }
+            Text { text: mo.selMon ? mo.lw(mo.selMon) + " × " + mo.lh(mo.selMon) + " · at " + mo.selMon.x + ", " + mo.selMon.y : ""; color: Theme.muted; font.family: Theme.sans; font.pixelSize: Theme.s(12) }
         }
         SRow {
             label: "Resolution"

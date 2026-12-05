@@ -142,6 +142,21 @@ Singleton {
         settingsOpen = true;
     }
     function closeSettings() { settingsOpen = false; }
+    // monitor identify badges (Settings → Monitors → Identify)
+    property bool identifyMonitors: false
+    property var identifyInfo: ({})
+    property string identifySelected: ""
+    function showIdentify(info, selected) {
+        identifyInfo = info || ({});
+        identifySelected = selected || "";
+        identifyMonitors = true;
+        identifyTimer.restart();
+    }
+    function hideIdentify() {
+        identifyTimer.stop();
+        identifyMonitors = false;
+    }
+    Timer { id: identifyTimer; interval: 4000; onTriggered: root.identifyMonitors = false }
     // a password window (pkexec) has to be seen: Settings and the game launcher step
     // aside while one is up. Counted, so two at once can't bring them back early.
     property int asideCount: 0
@@ -168,6 +183,7 @@ Singleton {
         function open(section: string): void { root.openSettings(section); }
         function close(): void { root.closeSettings(); }
         function toggle(): void { if (root.settingsOpen) root.closeSettings(); else root.openSettings(""); }
+        function identify(): void { root.showIdentify({}, ""); }
     }
     GlobalShortcut {
         appid: "tide"
