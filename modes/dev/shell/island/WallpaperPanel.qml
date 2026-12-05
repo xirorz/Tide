@@ -33,6 +33,7 @@ Item {
     }
     onShownChanged: if (index >= shown.length) index = Math.max(0, shown.length - 1);
     readonly property var sel: shown.length > 0 ? shown[Math.max(0, Math.min(index, shown.length - 1))] : null
+    readonly property string activeApplied: Wallpapers.appliedFor(wpp.monitor)
     function monitorLabel(m) { return m === "All" ? "All displays" : m === Theme.monitor ? "Main" : (Hyprland.monitors.values.length > 2 ? m : "Side"); }
 
     function reset() {
@@ -40,6 +41,7 @@ Item {
         query = "";
         search.text = "";
         monitorMenu = false;
+        if (monitor !== "All" && !Hyprland.monitors.values.some(m => m.name === monitor)) monitor = "All";
         jumpPending = true;
         jumpToApplied();
         forceActiveFocus();
@@ -49,20 +51,40 @@ Item {
     property bool jumpPending: false
     function jumpToApplied() { if (jumpPending) Qt.callLater(doJump); }
     function doJump() {
-        const a = Wallpapers.files.find(f => f.path === Wallpapers.applied);
-        if (a) videos = a.video;
+        if (!jumpPending) return;
+        if (Wallpapers.files.length === 0) return;
+        if (monitor !== "All" && !Wallpapers.stateLoaded) return;
+        const target = wpp.activeApplied;
+        if (!target) {
+            if (monitor !== "All" || Wallpapers.applied !== "") jumpPending = false;
+            return;
+        }
+        const a = Wallpapers.files.find(f => f.path === target);
+        if (!a) { jumpPending = false; return; }
         const q = query.trim().toLowerCase();
+        if (q && a.title.toLowerCase().indexOf(q) < 0 && a.name.toLowerCase().indexOf(q) < 0) {
+            jumpPending = false;
+            return;
+        }
+        const switchedTab = (videos !== a.video);
+        if (switchedTab) videos = a.video;
         const list = Wallpapers.files.filter(f => f.video === videos && (!q || f.title.toLowerCase().indexOf(q) >= 0 || f.name.toLowerCase().indexOf(q) >= 0));
-        const i = list.findIndex(f => f.path === Wallpapers.applied);
-        if (i < 0) return;      // not known yet; the next update tries again
+        const i = list.findIndex(f => f.path === target);
+        if (i < 0) { jumpPending = false; return; }
         jumpPending = false;
         index = i;
-        grid.positionViewAtIndex(index, GridView.Center);
+        if (switchedTab) {
+            Qt.callLater(() => { if (wpp.index === i && i < grid.count) grid.positionViewAtIndex(i, GridView.Center); });
+        } else {
+            grid.positionViewAtIndex(i, GridView.Center);
+        }
     }
     Connections {
         target: Wallpapers
         function onFilesChanged() { wpp.jumpToApplied(); }
         function onAppliedChanged() { if (IslandState.mode === "wallpapers") wpp.jumpToApplied(); }
+        function onAppliedByMonitorChanged() { if (IslandState.mode === "wallpapers") wpp.jumpToApplied(); }
+        function onStateLoadedChanged() { if (IslandState.mode === "wallpapers") wpp.jumpToApplied(); }
     }
     function apply() {
         if (sel) Wallpapers.apply(sel, monitor === "All" ? "all" : monitor, transition, true, takeColors);
@@ -196,7 +218,7 @@ Item {
                 required property var modelData
                 required property int index
                 readonly property bool selected: index === wpp.index
-                readonly property bool applied: modelData.path === Wallpapers.applied
+                readonly property bool applied: modelData.path === wpp.activeApplied
                 width: grid.cellWidth
                 height: grid.cellHeight
                 HoverHandler { id: hov }
@@ -303,7 +325,13 @@ Item {
                     width: menuCol.width
                     height: Theme.s(32)
                     radius: Theme.s(8)
-                    onClicked: { wpp.monitor = modelData; wpp.monitorMenu = false; wpp.forceActiveFocus(); }
+                    onClicked: {
+                        wpp.monitor = modelData;
+                        wpp.monitorMenu = false;
+                        wpp.jumpPending = true;
+                        wpp.jumpToApplied();
+                        wpp.forceActiveFocus();
+                    }
                     Text {
                         x: Theme.s(10); anchors.verticalCenter: parent.verticalCenter
                         readonly property string lbl: wpp.monitorLabel(modelData)

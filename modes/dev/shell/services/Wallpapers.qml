@@ -17,6 +17,8 @@ Singleton {
     property var recent: []           // paths, newest first
     property string applied: ""       // path of the wallpaper on screen now
     property string _appliedRaw: ""
+    property var appliedByMonitor: ({}) // { "DP-2": "/path/to/wall.png", ... }
+    property bool stateLoaded: false
     property int thumbRev: 0
 
     function resolveApplied() {
@@ -25,6 +27,15 @@ Singleton {
         // a video wallpaper's link points at its thumbnail
         const v = root.files.find(f => f.video && t.endsWith(Qt.md5(f.name) + ".png"));
         root.applied = v ? v.path : t;
+    }
+
+    function appliedFor(mon) {
+        if (mon && mon !== "All") {
+            const p = root.appliedByMonitor[mon];
+            if (p) return p;
+            return Object.keys(root.appliedByMonitor).length === 0 ? root.applied : "";
+        }
+        return root.applied;
     }
 
     function toggle() { IslandState.toggle("wallpapers"); }
@@ -43,6 +54,7 @@ Singleton {
         thumbsProc.running = true;
         appliedProc.running = true;
         recentFile.reload();
+        stateFile.reload();
     }
     Process {
         id: listProc
@@ -77,10 +89,36 @@ Singleton {
         printErrors: false
         onLoaded: root.recent = text().split("\n").filter(x => x)
     }
+    FileView {
+        id: stateFile
+        path: Quickshell.env("HOME") + "/.local/state/tide/wallpaper.json"
+        watchChanges: true
+        printErrors: false
+        onFileChanged: reload()
+        onLoaded: {
+            try {
+                const parsed = JSON.parse(text());
+                root.appliedByMonitor = (parsed && typeof parsed === "object" && !Array.isArray(parsed)) ? parsed : {};
+            } catch (e) {
+                root.appliedByMonitor = {};
+            }
+            root.stateLoaded = true;
+        }
+        onLoadFailed: {
+            root.appliedByMonitor = {};
+            root.stateLoaded = true;
+        }
+    }
 
     // apply: outputs "all" or "DP-1,HDMI-A-1"; transition grow | fade | wipe
     function apply(f, outputs, transition, rgb, colors) {
         applied = f.path;
+        const next = Object.assign({}, appliedByMonitor);
+        const targets = outputs === "all"
+            ? Hyprland.monitors.values.map(m => m.name)
+            : String(outputs || "").split(",").map(s => s.trim()).filter(Boolean);
+        for (const m of targets) next[m] = f.path;
+        appliedByMonitor = next;
         const r = [f.path].concat(recent.filter(x => x !== f.path)).slice(0, 24);
         recent = r;
         Quickshell.execDetached(["bash", Quickshell.shellDir + "/scripts/wallpaper-apply.sh", f.path, outputs, transition, rgb ? "1" : "0", colors === false ? "0" : "1"]);
