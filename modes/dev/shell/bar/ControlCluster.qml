@@ -24,10 +24,10 @@ Item {
     // only noticed a newly connected headset about a minute later
     readonly property var devices: Peripherals.devices.filter(d => root.iconFor(d) !== "")
     function iconFor(d) {
-        return ({ headset: Icons.headset, mouse: Icons.mouse, controller: Icons.controller, phone: Icons.phone })[d.kind] || "";
+        return ({ headset: Icons.headset, mouse: Icons.mouse, controller: Icons.controller, keyboard: Icons.keyboard, phone: Icons.phone })[d.kind] || "";
     }
     function nameFor(d) {
-        return ({ headset: "Headset", mouse: "Mouse", controller: "Controller", phone: "Phone" })[d.kind] || d.model;
+        return ({ headset: "Headset", mouse: "Mouse", controller: "Controller", keyboard: "Keyboard", phone: "Phone" })[d.kind] || d.model;
     }
     function level(d) { return d.percent / 100; }
 

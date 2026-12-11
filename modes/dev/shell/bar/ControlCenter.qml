@@ -47,13 +47,15 @@ Item {
             netProc.running = true;
             wifiProc.running = true;
             savedProc.running = true;
-            pwFor = ""; pwError = ""; optsFor = "";
+            cc.refreshMonBrightness();
+            pwFor = ""; pwError = ""; optsFor = ""; btOptsFor = "";
             forceActiveFocus();
         }
         Notifications.markSeen();
     }
 
     property string expand: ""          // "" | "net" | "bt" | "out" | "in"
+    onExpandChanged: if (expand !== "bt") btOptsFor = ""
     property bool rgbOk: false
     Process { running: true; command: ["sh", "-c", "test -x \"$HOME/.local/bin/matugen-openrgb-sync\""]; onExited: code => cc.rgbOk = code === 0 }
 
@@ -204,7 +206,7 @@ Item {
     // ---------- bluetooth ----------
     readonly property var adapter: Bluetooth.defaultAdapter
     readonly property bool btOn: adapter ? adapter.enabled : false
-    readonly property var btDevices: adapter ? adapter.devices.values.filter(d => d.paired) : []
+    readonly property var btDevices: adapter ? adapter.devices.values.filter(d => d.paired || d.connected) : []
     readonly property int btConnected: btDevices.filter(d => d.connected).length
     readonly property string btSub: btOn ? "On · " + btConnected + (btConnected === 1 ? " device" : " devices") : "Off"
     // looking for new devices while the Bluetooth list is open (stops when it closes or rebuilds)
@@ -236,10 +238,11 @@ Item {
         return n && n.replace(/[:-]/g, "").toUpperCase() !== a ? n : "";
     }
     // nearby devices that aren't paired yet (named ones: unnamed MAC-only beacons are skipped)
-    readonly property var btNearby: adapter ? adapter.devices.values.filter(d => !d.paired && cc.btLabel(d) !== "") : []
+    readonly property var btNearby: adapter ? adapter.devices.values.filter(d => !d.paired && !d.connected && cc.btLabel(d) !== "") : []
     // pair, trust (so it reconnects by itself later), then connect
     property var btAsked: ({})          // addresses paired from here
     property string btFailed: ""        // the last device that didn't pair
+    property string btOptsFor: ""       // address whose Connect/Disconnect + Forget row is open
     // a device asking for a code (services/BtAgent.qml): the Bluetooth list opens to it
     Connections {
         target: BtAgent
@@ -253,6 +256,13 @@ Item {
         btFailed = "";
         btAsked[d.address] = true;
         d.pair();
+    }
+    function btForget(d) {
+        if (!d) return;
+        btOptsFor = "";
+        delete btAsked[d.address];
+        btFailed = "";
+        d.forget();
     }
     Instantiator {
         model: cc.adapter ? cc.adapter.devices : null
@@ -314,6 +324,73 @@ Item {
     Process {
         id: rgbProc
         onExited: if (cc.rgbPending) { cc.rgbPending = false; rgbDebounce.restart(); }
+    }
+
+    // ---------- monitor brightness (DDC/CI via ddcutil) ----------
+    // adjusts all connected DDC/CI monitors together over their I2C buses
+    property var monDisplays: []            // [{ bus, cur, max }]
+    readonly property bool monOk: monDisplays.length > 0
+    property int monBrightness: 50          // 0..100
+    property bool monPending: false
+    property bool monReprobe: false
+    property int monGen: 0
+    property int _monProbeGen: 0
+    function refreshMonBrightness() {
+        if (monProbeProc.running || monSetProc.running || monDebounce.running || monPending) return;
+        _monProbeGen = monGen;
+        monProbeProc.running = true;
+    }
+    function setMonBrightness(v) {
+        monBrightness = Math.max(0, Math.min(100, v));
+        monGen++;
+        monDebounce.restart();
+    }
+    function applyMonBrightness() {
+        if (!monOk) return;
+        if (monSetProc.running) { monPending = true; return; }
+        const args = ["bash", Quickshell.shellDir + "/scripts/monitor-brightness.sh", "set", String(monBrightness)];
+        for (const d of monDisplays) args.push(d.bus + ":" + (d.max || 100));
+        monSetProc.command = args;
+        monSetProc.running = true;
+    }
+    Timer {
+        id: monDebounce
+        interval: 120
+        onTriggered: cc.applyMonBrightness()
+    }
+    Process {
+        id: monProbeProc
+        running: true
+        command: ["bash", Quickshell.shellDir + "/scripts/monitor-brightness.sh", "probe"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                try {
+                    const data = JSON.parse(text.trim() || "{}");
+                    const list = Array.isArray(data.displays) ? data.displays : [];
+                    cc.monDisplays = list;
+                    if (list.length > 0 && cc._monProbeGen === cc.monGen && !monDebounce.running && !monSetProc.running && !cc.monPending) {
+                        const b = Number(data.brightness);
+                        if (!isNaN(b)) cc.monBrightness = Math.max(0, Math.min(100, Math.round(b)));
+                    }
+                } catch (e) {}
+            }
+        }
+    }
+    Process {
+        id: monSetProc
+        onExited: code => {
+            if (cc.monPending) {
+                cc.monPending = false;
+                cc.applyMonBrightness();
+                return;
+            }
+            if (code !== 0 && !cc.monReprobe) {
+                cc.monReprobe = true;
+                cc.refreshMonBrightness();
+            } else if (code === 0) {
+                cc.monReprobe = false;
+            }
+        }
     }
 
     // ---------- media ----------
@@ -579,17 +656,42 @@ Item {
             SectionLabel { visible: cc.btOn && cc.btDevices.length > 0; text: "Devices" }
             Repeater {
                 model: cc.btOn ? cc.btDevices : []
-                delegate: ListRow {
+                delegate: ColumnLayout {
+                    id: brow
                     required property var modelData
-                    rowHeight: Theme.s(44)
-                    icon: cc.btIcon(modelData)
-                    iconColor: modelData.connected ? Theme.text : Theme.muted
-                    title: modelData.name || modelData.deviceName
-                    sub: modelData.connected
-                         ? "Connected" + (modelData.batteryAvailable ? " · " + Math.round(modelData.battery * 100) + "%" : "")
-                         : "Paired"
-                    action: modelData.connected ? "Disconnect" : "Connect"
-                    onClicked: modelData.connected ? modelData.disconnect() : modelData.connect()
+                    readonly property bool openOpts: cc.btOptsFor === modelData.address
+                    Layout.fillWidth: true
+                    spacing: Theme.s(4)
+                    ListRow {
+                        rowHeight: Theme.s(44)
+                        icon: cc.btIcon(brow.modelData)
+                        iconColor: brow.modelData.connected ? Theme.text : Theme.muted
+                        title: brow.modelData.name || brow.modelData.deviceName
+                        sub: brow.modelData.connected
+                             ? "Connected" + (brow.modelData.batteryAvailable ? " · " + Math.round(brow.modelData.battery * 100) + "%" : "")
+                             : "Paired"
+                        trailing: brow.openOpts ? Icons.chevronDown : (brow.modelData.connected ? Icons.check : Icons.chevronRight)
+                        onClicked: cc.btOptsFor = brow.openOpts ? "" : brow.modelData.address
+                    }
+                    // connected or paired: Disconnect / Connect, or Forget (unpairs and removes from BlueZ)
+                    Row {
+                        visible: brow.openOpts
+                        Layout.leftMargin: Theme.s(8)
+                        Layout.bottomMargin: Theme.s(4)
+                        spacing: Theme.s(8)
+                        SegmentButton {
+                            label: brow.modelData.connected ? "Disconnect" : "Connect"
+                            primary: !brow.modelData.connected
+                            onClicked: {
+                                cc.btOptsFor = "";
+                                brow.modelData.connected ? brow.modelData.disconnect() : brow.modelData.connect();
+                            }
+                        }
+                        SegmentButton {
+                            label: "Forget"
+                            onClicked: cc.btForget(brow.modelData)
+                        }
+                    }
                 }
             }
             SectionLabel { visible: cc.btOn; text: cc.btSearch && cc.adapter && cc.adapter.discovering ? "Nearby · searching…" : "Nearby" }
@@ -690,10 +792,10 @@ Item {
             }
         }
 
-        // ===== lighting: RGB brightness (the color comes from the wallpaper); only when
-        // ~/.local/bin/matugen-openrgb-sync is present =====
+        // ===== lighting: RGB brightness (optional OpenRGB helper) and external monitor
+        // hardware brightness (DDC/CI via ddcutil) =====
         Card {
-            visible: cc.rgbOk
+            visible: cc.rgbOk || cc.monOk
             padding: Theme.s(12)
             hPadding: Theme.s(14)
             spacing: Theme.s(8)
@@ -701,22 +803,60 @@ Item {
             RowLayout {
                 Layout.fillWidth: true
                 T { text: "Lighting"; px: Theme.s(14); weight: Font.DemiBold; Layout.fillWidth: true }
-                T { text: "RGB"; px: Theme.s(12); color: Theme.muted }
-            }
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: Theme.s(10)
-                Icon { path: Icons.sun; color: Theme.muted }
-                VolumeSlider {
-                    Layout.fillWidth: true
-                    value: (cc.rgbBrightness - 10) / 90
-                    onMoved: v => cc.setRgb(10 + Math.round(v * 90))
-                }
                 T {
-                    Layout.preferredWidth: Theme.s(22)
-                    horizontalAlignment: Text.AlignRight
-                    text: cc.rgbBrightness
-                    px: Theme.s(11); mono: true; color: Theme.muted
+                    visible: !(cc.rgbOk && cc.monOk)
+                    text: cc.rgbOk ? "RGB" : (cc.monDisplays.length > 1 ? "Monitor brightness · " + cc.monDisplays.length : "Monitor brightness")
+                    px: Theme.s(12); color: Theme.muted
+                }
+            }
+            ColumnLayout {
+                visible: cc.rgbOk
+                Layout.fillWidth: true
+                spacing: Theme.s(4)
+                T { visible: cc.monOk; text: "RGB"; px: Theme.s(11); color: Theme.muted }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.s(10)
+                    Icon { path: Icons.sun; color: Theme.muted }
+                    VolumeSlider {
+                        Layout.fillWidth: true
+                        value: (cc.rgbBrightness - 10) / 90
+                        onMoved: v => cc.setRgb(10 + Math.round(v * 90))
+                    }
+                    T {
+                        Layout.preferredWidth: Theme.s(22)
+                        horizontalAlignment: Text.AlignRight
+                        text: cc.rgbBrightness
+                        px: Theme.s(11); mono: true; color: Theme.muted
+                    }
+                }
+            }
+            ColumnLayout {
+                visible: cc.monOk
+                Layout.fillWidth: true
+                spacing: Theme.s(4)
+                T {
+                    visible: cc.rgbOk
+                    text: cc.monDisplays.length > 1
+                        ? "Monitor brightness · " + cc.monDisplays.length + " displays"
+                        : "Monitor brightness"
+                    px: Theme.s(11); color: Theme.muted
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.s(10)
+                    Icon { path: Icons.shotScreen; color: Theme.muted }
+                    VolumeSlider {
+                        Layout.fillWidth: true
+                        value: cc.monBrightness / 100
+                        onMoved: v => cc.setMonBrightness(Math.round(v * 100))
+                    }
+                    T {
+                        Layout.preferredWidth: Theme.s(22)
+                        horizontalAlignment: Text.AlignRight
+                        text: cc.monBrightness
+                        px: Theme.s(11); mono: true; color: Theme.muted
+                    }
                 }
             }
         }

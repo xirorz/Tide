@@ -16,6 +16,20 @@ def read(path, name):
         return ""
 
 
+def hid_uevent(path):
+    """Read KEY=VALUE fields from power_supply's backing HID device uevent."""
+    info = {}
+    try:
+        with open(os.path.join(path, "device", "uevent")) as f:
+            for line in f:
+                if "=" in line:
+                    k, v = line.strip().split("=", 1)
+                    info[k] = v
+    except OSError:
+        pass
+    return info
+
+
 def kind(dev, model):
     s = (dev + " " + model).lower()
     if re.search(r"headset|headphone|void|arctis|cloud|buds|earbuds|nova|barracuda", s):
@@ -41,6 +55,10 @@ def kind(dev, model):
 # Kept across restarts in ~/.cache/tide/peripherals.json.
 KEEP = os.path.expanduser("~/.cache/tide/peripherals.json")
 DEFAULT_RATE = 30.0          # percent an hour
+MIN_RATE = 5.0               # discard bogus multi-day offline rates
+MAX_RATE = 120.0
+MAX_CHARGE_GAP_S = 120.0     # drop active charge if absent from sysfs > 2 min
+STALE_FREEZE_H = 0.4         # wait ~24 min before treating an unchanged reading as frozen
 state = {}
 levels = {}
 charges = {}
@@ -61,6 +79,12 @@ def load_state():
     levels = state["levels"]                      # last level on battery
     charges = state.setdefault("charges", {})     # charging now: start time, start level, reported then
     rates = state.setdefault("rates", {})         # learned percent per hour
+    bad_rates = [k for k, v in rates.items()
+                 if not isinstance(v, (int, float)) or not (MIN_RATE <= v <= MAX_RATE)]
+    if bad_rates:
+        for k in bad_rates:
+            del rates[k]
+        keep()
 
 
 def keep():
@@ -75,6 +99,24 @@ def keep():
             os.unlink(tmp)
         except OSError:
             pass
+
+
+def prune_charges(present_devs, seen_full=None, now=None):
+    """Drop active charging records once a device stays absent past MAX_CHARGE_GAP_S."""
+    if now is None:
+        now = time.time()
+    dropped = False
+    for dev, c in list(charges.items()):
+        if dev in present_devs:
+            continue
+        last_seen = c.get("seen", c.get("t", 0))
+        if now - last_seen > MAX_CHARGE_GAP_S:
+            del charges[dev]
+            if seen_full is not None:
+                seen_full.discard(dev)
+            dropped = True
+    if dropped:
+        keep()
 
 
 NAMES = {"headset": "Headset", "mouse": "Mouse", "controller": "Controller", "keyboard": "Keyboard", "phone": "Phone"}
@@ -95,23 +137,48 @@ def notify(k, text):
         pass
 
 
-def charging_level(dev, k, reported, full):
+def charging_level(dev, k, reported, full, now=None):
     """(percent, estimated) for a device on its charger."""
-    now = time.time()
+    if now is None:
+        now = time.time()
     c = charges.get(dev)
     if c is None:
-        start = levels.get(dev, reported if reported < 100 else None)
-        c = charges[dev] = {"t": now, "start": start, "reported": reported, "told": False}
+        prev_lvl = levels.get(dev)
+        if reported < 100:
+            # Trust an actual non-100 plug-in reading (e.g. off-PC charging) over stale cached levels
+            start = reported
+        else:
+            start = prev_lvl if (prev_lvl is not None and prev_lvl < 95) else None
+        c = charges[dev] = {
+            "t": now,
+            "seen": now,
+            "start": start,
+            "reported": reported,
+            "high": start if start is not None else 0,
+            "live": False,
+            "told": False,
+        }
         keep()
-    hours = (now - c["t"]) / 3600
-    start = c["start"]
-    # the device's own number, if it climbs like a battery charging (not 4 -> 100 in a minute)
-    climbing = reported != c["reported"] and reported < 100 and start is not None \
-        and reported > start and (reported - start) <= 2 + hours * 120
+    c["seen"] = now
+    hours = max(0.0, (now - c["t"]) / 3600)
+    start = c.get("start")
+    high = c.get("high", start if start is not None else 0)
+    if reported < 100 and reported > high and (reported - high) <= max(15, 2 + hours * MAX_RATE):
+        high = reported
+        c["high"] = high
+        c["live"] = True
+        keep()
+    live = bool(c.get("live"))
     if full:
         pct, est = 100, False
-    elif climbing or start is None:
-        pct, est = reported, start is None and reported == 100
+    elif reported == 100 and start is not None and high < 90:
+        # Headset jumped straight to 100% upon plug-in without climbing there: estimate from start
+        pct = min(99, int(start + hours * rates.get(dev, DEFAULT_RATE)))
+        est = True
+    elif reported == 100:
+        pct, est = 100, (start is None and not live)
+    elif live or hours < STALE_FREEZE_H or start is None:
+        pct, est = reported, False
     else:
         pct = min(99, int(start + hours * rates.get(dev, DEFAULT_RATE)))
         est = True
@@ -122,17 +189,89 @@ def charging_level(dev, k, reported, full):
     return pct, est
 
 
-def unplugged(dev, reading):
+def unplugged(dev, reading, now=None):
     """Off the charger: learn how fast it charged from where it got to."""
     c = charges.pop(dev, None)
     if c is None:
         return
-    hours = (time.time() - c["t"]) / 3600
-    if c["start"] is not None and hours > 0.25 and reading > c["start"] + 5:
-        rate = (reading - c["start"]) / hours
+    if now is None:
+        now = time.time()
+    hours = (now - c["t"]) / 3600
+    start = c.get("start")
+    delta = (reading - start) if start is not None else 0
+    rate = (delta / hours) if hours > 0 else 0
+    if start is not None and 0.25 < hours <= 12.0 and delta > 5 and MIN_RATE <= rate <= MAX_RATE:
         old = rates.get(dev)
         rates[dev] = round(rate if old is None else (old + rate) / 2, 1)
     keep()
+
+
+def scan_once(now=None, seen_full=None):
+    """Poll sysfs once, returning current battery records and updating cached charge state."""
+    if now is None:
+        now = time.time()
+    if seen_full is None:
+        seen_full = set()
+    out = []
+    present_devs = set()
+    try:
+        names = sorted(os.listdir(ROOT))
+    except OSError:
+        names = []
+    for name in names:
+        p = os.path.join(ROOT, name)
+        if read(p, "scope") != "Device" or read(p, "type") != "Battery":
+            continue
+        if read(p, "present") == "0":
+            continue
+        cap = read(p, "capacity")
+        if not cap.isdigit():
+            continue
+        raw_model = read(p, "model_name")
+        model = raw_model or hid_uevent(p).get("HID_NAME", "")
+        k = kind(name, model)
+        if not k:
+            continue
+        # what's kept is keyed by the device (its model, and serial when it has one),
+        # not the kernel's name for it, which changes when it's plugged in again
+        serial = read(p, "serial_number")
+        dev = raw_model + ("#" + serial if serial else "") if raw_model else name
+        present_devs.add(dev)
+        moved = False
+        for d in (levels, charges, rates):
+            if name in d and name != dev:
+                d.setdefault(dev, d[name]); del d[name]; moved = True
+        if moved:
+            keep()
+        status = read(p, "status")
+        reported = int(cap)
+        charging = status == "Charging"
+        full = status == "Full"
+        if charging or (full and dev in charges):
+            if full and dev not in seen_full:
+                seen_full.add(dev)
+                c = charges.get(dev)
+                if c and c.get("start") is not None:
+                    hours = (now - c["t"]) / 3600
+                    delta = 100 - c["start"]
+                    rate = (delta / hours) if hours > 0 else 0
+                    if 0.25 < hours <= 12.0 and delta >= 10 and MIN_RATE <= rate <= MAX_RATE:
+                        old = rates.get(dev)
+                        rates[dev] = round(rate if old is None else (old + rate) / 2, 1)
+                        keep()
+            pct, estimated = charging_level(dev, k, reported, full, now=now)
+        else:
+            seen_full.discard(dev)
+            unplugged(dev, reported, now=now)
+            pct, estimated = reported, False
+            if not full and levels.get(dev) != pct:
+                levels[dev] = pct
+                keep()
+        out.append({"id": name, "kind": k, "model": model, "percent": pct,
+                    "charging": charging or full and dev in charges, "full": pct >= 100 and (charging or full),
+                    "estimated": estimated})
+    prune_charges(present_devs, seen_full=seen_full, now=now)
+    return out
 
 
 def main():
@@ -141,57 +280,7 @@ def main():
     seen_full = set()
     while True:
         reap_notifiers()
-        out = []
-        try:
-            names = sorted(os.listdir(ROOT))
-        except OSError:
-            names = []
-        for name in names:
-            p = os.path.join(ROOT, name)
-            if read(p, "scope") != "Device" or read(p, "type") != "Battery":
-                continue
-            if read(p, "present") == "0":
-                continue
-            cap = read(p, "capacity")
-            if not cap.isdigit():
-                continue
-            model = read(p, "model_name")
-            k = kind(name, model)
-            if not k:
-                continue
-            # what's kept is keyed by the device (its model, and serial when it has one),
-            # not the kernel's name for it, which changes when it's plugged in again
-            serial = read(p, "serial_number")
-            dev = model + ("#" + serial if serial else "") if model else name
-            moved = False
-            for d in (levels, charges, rates):
-                if name in d and name != dev:
-                    d.setdefault(dev, d[name]); del d[name]; moved = True
-            if moved:
-                keep()
-            status = read(p, "status")
-            reported = int(cap)
-            charging = status == "Charging"
-            full = status == "Full"
-            if charging or (full and dev in charges):
-                if full and dev not in seen_full:
-                    seen_full.add(dev)
-                    c = charges.get(dev)
-                    if c and c["start"] is not None:
-                        hours = (time.time() - c["t"]) / 3600
-                        if hours > 0.25:
-                            rates[dev] = round((100 - c["start"]) / hours, 1)
-                pct, estimated = charging_level(dev, k, reported, full)
-            else:
-                seen_full.discard(dev)
-                unplugged(dev, reported)
-                pct, estimated = reported, False
-                if not full and levels.get(dev) != pct:
-                    levels[dev] = pct
-                    keep()
-            out.append({"id": name, "kind": k, "model": model, "percent": pct,
-                        "charging": charging or full and dev in charges, "full": pct >= 100 and (charging or full),
-                        "estimated": estimated})
+        out = scan_once(seen_full=seen_full)
         line = json.dumps(out)
         if line != last:
             print(line, flush=True)
