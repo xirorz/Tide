@@ -104,6 +104,9 @@ Singleton {
     property var plannedNames: []
     property bool needsRestart: false      // kernel, drivers or firmware were updated
     property string step: ""               // pacman | aur | flatpak
+    property string onlyGroup: ""          // "" | flatpak | aur
+    property string onlyTarget: ""         // single ref/pkg when installing one item
+    property string targetLabel: ""        // display label for single item
     property string stage: ""              // the design's phase line
     property int pct: 0
     property string current: ""
@@ -122,15 +125,29 @@ Singleton {
     property int deadChecks: 0
 
     signal started()
-    function start() {
-        if (phase === "busy" || count === 0) return;
+    function launchRun(opts) {
+        if (phase === "busy") return;
+        const og = opts && opts.group ? opts.group : "";
+        const ot = opts && opts.target ? opts.target : "";
+        const tl = opts && opts.label ? opts.label : "";
         const names = [];
         let restart = false;
-        for (const k of ["system", "apps", "aur", "flatpak"]) {
-            if (!included(k)) continue;
-            for (const r of groups[k]) if (!isHeld(r)) names.push(r.name);
-            if (k === "system" && groups[k].some(r => !isHeld(r))) restart = true;
+        if (ot) {
+            names.push(tl || ot);
+        } else if (og) {
+            for (const r of (groups[og] || [])) if (!isHeld(r)) names.push(r.name);
+        } else {
+            if (count === 0) return;
+            for (const k of ["system", "apps", "aur", "flatpak"]) {
+                if (!included(k)) continue;
+                for (const r of groups[k]) if (!isHeld(r)) names.push(r.name);
+                if (k === "system" && groups[k].some(r => !isHeld(r))) restart = true;
+            }
         }
+        if (names.length === 0) return;
+        onlyGroup = og;
+        onlyTarget = ot;
+        targetLabel = tl;
         plannedNames = names;
         planned = names.length;
         needsRestart = restart;
@@ -139,19 +156,62 @@ Singleton {
         seenRun = false;
         busySince = Date.now();
         phase = "busy";
-        Quickshell.execDetached(["env", "TIDE_ACCENT=" + Theme.accentTarget, "TIDE_AUR_HELPER=" + aurHelper, "TIDE_HELD=" + held.join(","), termTool, "Updates",
-            "bash", Quickshell.shellDir + "/scripts/update-run.sh", dryRun ? "dry" : "real",
-            includeAur ? "1" : "0", includeFlatpak ? "1" : "0", snapshot ? "1" : "0", runId, reviewAur ? "1" : "0"]);
+        Quickshell.execDetached([
+            "env",
+            "TIDE_ACCENT=" + Theme.accentTarget,
+            "TIDE_AUR_HELPER=" + aurHelper,
+            "TIDE_HELD=" + (ot ? "" : held.join(",")),
+            "TIDE_ONLY_GROUP=" + og,
+            "TIDE_ONLY_TARGET=" + ot,
+            termTool, "Updates",
+            "bash", Quickshell.shellDir + "/scripts/update-run.sh",
+            dryRun ? "dry" : "real",
+            includeAur ? "1" : "0",
+            includeFlatpak ? "1" : "0",
+            snapshot ? "1" : "0",
+            runId,
+            reviewAur ? "1" : "0"
+        ]);
         follow.restart();
         started();
     }
+    function start() { launchRun({}); }
+    function startGroup(groupKey) {
+        if (groupKey !== "flatpak" && groupKey !== "aur") return;
+        launchRun({ group: groupKey });
+    }
+    function installOne(groupKey, row) {
+        if (!row) return;
+        if (groupKey === "flatpak") {
+            const tgt = row.ref || row.id || "";
+            if (!tgt) return;
+            launchRun({ group: "flatpak", target: tgt, label: row.name || row.id });
+        } else if (groupKey === "aur") {
+            const tgt = row.name || row.id || "";
+            if (!tgt) return;
+            launchRun({ group: "aur", target: tgt, label: row.name || row.id });
+        }
+    }
     function resetRun() {
-        step = ""; stage = "Checking for conflicts"; pct = 0; current = "Preparing…";
-        doneN = 0; installN = 0; waiting = false; pacnew = []; codes = ({}); seconds = 0;
+        step = "";
+        if (onlyGroup === "flatpak") {
+            stage = onlyTarget ? ("Updating " + (targetLabel || onlyTarget)) : "Updating Flatpak apps";
+            current = "Preparing Flatpak…";
+        } else if (onlyGroup === "aur") {
+            stage = onlyTarget ? ("Updating " + (targetLabel || onlyTarget)) : "Updating AUR packages";
+            current = "Preparing " + (helperInfo.use || "the AUR helper") + "…";
+        } else {
+            stage = "Checking for conflicts";
+            current = "Preparing…";
+        }
+        pct = 0; doneN = 0; installN = 0; waiting = false; pacnew = []; codes = ({}); seconds = 0;
         deadChecks = 0;
     }
     // back to the list after "Close" on the done view
     function finish() {
+        onlyGroup = "";
+        onlyTarget = "";
+        targetLabel = "";
         phase = "list";
         check();
     }
@@ -205,8 +265,16 @@ Singleton {
             const a = m[2].split(" ");
             if (m[1] === "step") {
                 step = a[0];
-                if (step === "aur") { stage = "Updating AUR packages"; pct = Math.max(pct, 85); current = "Building with " + (helperInfo.use || "the AUR helper"); }
-                if (step === "flatpak") { stage = "Updating Flatpak apps"; pct = Math.max(pct, 93); current = "flatpak update"; }
+                if (step === "aur") {
+                    stage = onlyTarget ? ("Updating " + (targetLabel || onlyTarget)) : "Updating AUR packages";
+                    pct = Math.max(pct, onlyGroup ? 25 : 85);
+                    current = onlyTarget ? ("Building " + (targetLabel || onlyTarget)) : ("Building with " + (helperInfo.use || "the AUR helper"));
+                }
+                if (step === "flatpak") {
+                    stage = onlyTarget ? ("Updating " + (targetLabel || onlyTarget)) : "Updating Flatpak apps";
+                    pct = Math.max(pct, onlyGroup ? 25 : 93);
+                    current = onlyTarget ? ("Updating " + (targetLabel || onlyTarget)) : "flatpak update";
+                }
             } else if (m[1] === "rc") {
                 const c = Object.assign({}, codes);
                 c[a[0]] = parseInt(a[1]);
@@ -218,6 +286,7 @@ Singleton {
                 tail.running = false;
                 phase = "done";
                 if (!failed) doneN = planned;
+                root.check();
             }
             return;
         }
@@ -237,7 +306,11 @@ Singleton {
         }
         else if (/^:: Running post-transaction hooks/.test(l)) { stage = "Running post-install steps"; pct = Math.max(pct, 78); current = "Post-install hooks"; }
         else if ((k = l.match(/installed as (\S+\.pacnew)/))) pacnew = pacnew.concat([k[1]]);
-        else if (step === "flatpak" && (k = l.match(/^\s*(\d+)\.\s+\S+\s+(\S+)/))) current = "Flatpak · " + k[2];
+        else if (step === "flatpak" && (k = l.match(/^\s*(\d+)\.\s+\S+\s+(\S+)/))) {
+            current = "Flatpak · " + k[2];
+            if (onlyGroup === "flatpak" && planned > 0)
+                pct = Math.max(pct, Math.min(95, 25 + Math.round(70 * Math.min(planned, parseInt(k[1]) || 1) / planned)));
+        }
     }
 
     // pacman, sudo or the AUR helper waiting for an answer: the log's unfinished last line

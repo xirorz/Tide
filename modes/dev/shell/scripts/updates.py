@@ -77,17 +77,21 @@ def aur():
 def flatpak():
     if not shutil.which("flatpak"):
         return []
-    have = {}
-    for line in run(["flatpak", "list", "--columns=application,version"]).splitlines():
+    have_branch, have_app = {}, {}
+    for line in run(["flatpak", "list", "--columns=application,branch,version"]).splitlines():
         f = line.split("\t")
-        if len(f) >= 2:
-            have[f[0]] = f[1]
+        if len(f) >= 3:
+            have_branch[(f[0], f[1])] = f[2]
+            have_app.setdefault(f[0], f[2])
     rows = []
-    for line in run(["flatpak", "remote-ls", "--updates", "--columns=name,application,version,download-size,origin"]).splitlines():
+    for line in run(["flatpak", "remote-ls", "--updates", "--columns=name,application,version,download-size,origin,ref"]).splitlines():
         f = line.split("\t")
         if len(f) < 5:
             continue
-        rows.append({"name": f[0] or f[1], "id": f[1], "from": have.get(f[1], ""), "to": f[2], "repo": f[4], "mb": size_mb(f[3])})
+        ref = f[5] if len(f) >= 6 else ""
+        branch = ref.rsplit("/", 1)[-1] if "/" in ref else ""
+        from_ver = have_branch.get((f[1], branch), have_app.get(f[1], ""))
+        rows.append({"name": f[0] or f[1], "id": f[1], "ref": ref, "from": from_ver, "to": f[2], "repo": f[4], "mb": size_mb(f[3])})
     return rows
 
 

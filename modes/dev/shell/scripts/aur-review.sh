@@ -8,7 +8,8 @@
 # because each package has had its question; its other questions (Proceed? clean build?
 # remove make dependencies? password) still come up here as usual. Nothing is answered
 # for you. A dry run asks the same questions but builds nothing.
-mode=$1 review=${2:-1}
+mode=$1 review=${2:-1} single=${3:-}
+single=${single//[^A-Za-z0-9@._+-]/}
 here=$(dirname "$(readlink -f "$0")")
 helper=$(bash "$here/aur-helper.sh" "${TIDE_AUR_HELPER:-auto}")
 hex=${TIDE_ACCENT:-#F2A23C}; hex=${hex#\#}; hex=${hex: -6}
@@ -20,12 +21,19 @@ if [ -z "$helper" ]; then
     exit 0
 fi
 # the update itself, without the helper's own review menus
-case $helper in
-    yay) run=(yay -Sua --answerdiff None --answeredit None) ;;
-    paru) run=(paru -Sua --skipreview) ;;
-esac
-# held back in the update panel
-[ -n "${TIDE_HELD:-}" ] && run+=(--ignore "$TIDE_HELD")
+if [ -n "$single" ]; then
+    case $helper in
+        yay) run=(yay -Sa --answerdiff None --answeredit None -- "$single") ;;
+        paru) run=(paru -Sa --skipreview -- "$single") ;;
+    esac
+else
+    case $helper in
+        yay) run=(yay -Sua --answerdiff None --answeredit None) ;;
+        paru) run=(paru -Sua --skipreview) ;;
+    esac
+    # held back in the update panel
+    [ -n "${TIDE_HELD:-}" ] && run+=(--ignore "$TIDE_HELD")
+fi
 go() {
     if [ "$mode" = dry ]; then echo ":: rehearsal: ${run[*]} would run now"; exit 0; fi
     exec "${run[@]}"
@@ -33,7 +41,11 @@ go() {
 
 [ "$review" = 1 ] || go
 
-mapfile -t pkgs < <("$helper" -Qua -q 2>/dev/null | grep -vxF -f <(tr ',' '\n' <<< "${TIDE_HELD:-}") )
+if [ -n "$single" ]; then
+    pkgs=("$single")
+else
+    mapfile -t pkgs < <("$helper" -Qua -q 2>/dev/null | grep -vxF -f <(tr ',' '\n' <<< "${TIDE_HELD:-}") )
+fi
 if [ ${#pkgs[@]} -eq 0 ]; then
     echo "${D}No AUR updates.${R}"
     exit 0

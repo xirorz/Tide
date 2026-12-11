@@ -178,6 +178,8 @@ Item {
                             required property var modelData
                             readonly property var rows: Updates.groups[modelData.key]
                             readonly property bool expanded: !!up.groupsOpen[modelData.key]
+                            readonly property bool canRunGroup: modelData.key === "flatpak" || modelData.key === "aur"
+                            readonly property int unheldCount: rows.filter(r => !Updates.isHeld(r)).length
                             width: groupsCol.width
                             height: grpCol.implicitHeight
                             radius: Theme.s(14)
@@ -185,25 +187,28 @@ Item {
                             Column {
                                 id: grpCol
                                 width: parent.width
-                                HoverButton {
-                                    width: parent.width; height: Theme.s(40); radius: 0
-                                    onClicked: {
-                                        const o = Object.assign({}, up.groupsOpen);
-                                        o[grp.modelData.key] = !grp.expanded;
-                                        up.groupsOpen = o;
-                                    }
-                                    Row {
-                                        anchors.left: parent.left; anchors.leftMargin: Theme.s(12)
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        spacing: Theme.s(8)
-                                        Text { anchors.verticalCenter: parent.verticalCenter; text: grp.modelData.title; color: Theme.text; font.family: Theme.sans; font.pointSize: Theme.sf(9.375); font.weight: Font.DemiBold }
-                                        Text { anchors.verticalCenter: parent.verticalCenter; text: grp.rows.length; color: Theme.muted; font.family: Theme.mono; font.pixelSize: Theme.s(11) }
-                                        Rectangle {
-                                            visible: grp.modelData.restart
+                                Item {
+                                    width: parent.width; height: Theme.s(40)
+                                    HoverButton {
+                                        anchors.fill: parent; radius: 0
+                                        onClicked: {
+                                            const o = Object.assign({}, up.groupsOpen);
+                                            o[grp.modelData.key] = !grp.expanded;
+                                            up.groupsOpen = o;
+                                        }
+                                        Row {
+                                            anchors.left: parent.left; anchors.leftMargin: Theme.s(12)
                                             anchors.verticalCenter: parent.verticalCenter
-                                            width: badge.implicitWidth + Theme.s(14); height: badge.implicitHeight + Theme.s(4); radius: Theme.s(7)
-                                            color: Theme.accentSoft
-                                            Text { id: badge; anchors.centerIn: parent; text: "restart after"; color: Theme.accent; font.family: Theme.sans; font.pointSize: Theme.sf(7.875); font.weight: Font.Medium }
+                                            spacing: Theme.s(8)
+                                            Text { anchors.verticalCenter: parent.verticalCenter; text: grp.modelData.title; color: Theme.text; font.family: Theme.sans; font.pointSize: Theme.sf(9.375); font.weight: Font.DemiBold }
+                                            Text { anchors.verticalCenter: parent.verticalCenter; text: grp.rows.length; color: Theme.muted; font.family: Theme.mono; font.pixelSize: Theme.s(11) }
+                                            Rectangle {
+                                                visible: grp.modelData.restart
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                width: badge.implicitWidth + Theme.s(14); height: badge.implicitHeight + Theme.s(4); radius: Theme.s(7)
+                                                color: Theme.accentSoft
+                                                Text { id: badge; anchors.centerIn: parent; text: "restart after"; color: Theme.accent; font.family: Theme.sans; font.pointSize: Theme.sf(7.875); font.weight: Font.Medium }
+                                            }
                                         }
                                     }
                                     Row {
@@ -211,6 +216,21 @@ Item {
                                         anchors.verticalCenter: parent.verticalCenter
                                         spacing: Theme.s(8)
                                         Text { anchors.verticalCenter: parent.verticalCenter; text: Updates.mb(grp.rows.reduce((a, r) => a + r.mb, 0)); color: Theme.muted; font.family: Theme.mono; font.pixelSize: Theme.s(11) }
+                                        HoverButton {
+                                            id: grpUpdBtn
+                                            visible: grp.canRunGroup && grp.unheldCount > 0
+                                            enabled: Updates.phase !== "busy"
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            width: grpUpdLabel.implicitWidth + Theme.s(14); height: Theme.s(22); radius: Theme.s(7)
+                                            color: Theme.accentSoft
+                                            onClicked: Updates.startGroup(grp.modelData.key)
+                                            Text {
+                                                id: grpUpdLabel
+                                                anchors.centerIn: parent
+                                                text: "Update"
+                                                color: Theme.accent; font.family: Theme.sans; font.pixelSize: Theme.s(11); font.weight: Font.Medium
+                                            }
+                                        }
                                         Icon { anchors.verticalCenter: parent.verticalCenter; path: grp.expanded ? Icons.chevronUp : Icons.chevronDown; size: Theme.s(13); color: Theme.muted }
                                     }
                                 }
@@ -220,9 +240,11 @@ Item {
                                         id: row
                                         required property var modelData
                                         readonly property bool held: Updates.isHeld(modelData)
+                                        readonly property bool canInstallOne: grp.canRunGroup
+                                        readonly property bool actionsOpen: rowHover.hovered || row.held
                                         width: grpCol.width; height: Theme.s(34)
                                         opacity: held ? 0.55 : 1
-                                        // hover: Hold (skip it until you release it) / Release
+                                        // hover: Install (Flatpak/AUR only) + Hold (skip it until you release it) / Release
                                         HoverHandler { id: rowHover }
                                         Rectangle { width: parent.width; height: 1; color: Theme.white(0.05) }
                                         // name + repo | from → to | size (64px)
@@ -237,9 +259,10 @@ Item {
                                         }
                                         Text {
                                             id: ver
-                                            anchors.right: size.left; anchors.rightMargin: Theme.s(10)
+                                            anchors.right: row.actionsOpen ? actionsRow.left : size.left
+                                            anchors.rightMargin: Theme.s(10)
                                             anchors.verticalCenter: parent.verticalCenter
-                                            width: Math.min(implicitWidth, Theme.s(230))
+                                            width: Math.min(implicitWidth, Theme.s(row.actionsOpen && row.canInstallOne ? 150 : 230))
                                             elide: Text.ElideMiddle
                                             textFormat: Text.StyledText
                                             text: (row.modelData.from || "installed") + " <font color='" + Theme.accent + "'>→</font> <font color='#E5E5EA'>" + (row.modelData.to || "latest") + "</font>"
@@ -251,23 +274,40 @@ Item {
                                             anchors.verticalCenter: parent.verticalCenter
                                             width: Theme.s(64)
                                             horizontalAlignment: Text.AlignRight
-                                            visible: !rowHover.hovered && !row.held
+                                            visible: !row.actionsOpen
                                             text: Updates.mb(row.modelData.mb)
                                             color: Theme.muted; font.family: Theme.mono; font.pixelSize: Theme.s(11)
                                         }
-                                        HoverButton {
-                                            visible: rowHover.hovered || row.held
-                                            enabled: Updates.phase !== "busy"
+                                        Row {
+                                            id: actionsRow
+                                            visible: row.actionsOpen
                                             anchors.right: parent.right; anchors.rightMargin: Theme.s(8)
                                             anchors.verticalCenter: parent.verticalCenter
-                                            width: Theme.s(68); height: Theme.s(24); radius: Theme.s(8)
-                                            color: row.held ? Theme.accentSoft : Theme.white(0.07)
-                                            onClicked: Updates.setHeld(row.modelData, !row.held)
-                                            Text {
-                                                anchors.centerIn: parent
-                                                text: row.held ? (rowHover.hovered ? "Release" : "Held") : "Hold"
-                                                color: row.held ? Theme.accent : Theme.text2
-                                                font.family: Theme.sans; font.pixelSize: Theme.s(11); font.weight: Font.Medium
+                                            spacing: Theme.s(4)
+                                            HoverButton {
+                                                visible: row.canInstallOne
+                                                enabled: Updates.phase !== "busy"
+                                                width: Theme.s(54); height: Theme.s(24); radius: Theme.s(8)
+                                                color: Theme.accentSoft
+                                                onClicked: Updates.installOne(grp.modelData.key, row.modelData)
+                                                Text {
+                                                    anchors.centerIn: parent
+                                                    text: "Install"
+                                                    color: Theme.accent
+                                                    font.family: Theme.sans; font.pixelSize: Theme.s(11); font.weight: Font.Medium
+                                                }
+                                            }
+                                            HoverButton {
+                                                enabled: Updates.phase !== "busy"
+                                                width: row.canInstallOne ? Theme.s(54) : Theme.s(68); height: Theme.s(24); radius: Theme.s(8)
+                                                color: row.held ? Theme.accentSoft : Theme.white(0.07)
+                                                onClicked: Updates.setHeld(row.modelData, !row.held)
+                                                Text {
+                                                    anchors.centerIn: parent
+                                                    text: row.held ? (rowHover.hovered ? "Release" : "Held") : "Hold"
+                                                    color: row.held ? Theme.accent : Theme.text2
+                                                    font.family: Theme.sans; font.pixelSize: Theme.s(11); font.weight: Font.Medium
+                                                }
                                             }
                                         }
                                     }
@@ -351,7 +391,7 @@ Item {
                     Text {
                         Layout.fillWidth: true
                         elide: Text.ElideRight
-                        text: Updates.waiting ? "pacman is asking something. Answer it in the terminal." : Updates.current
+                        text: Updates.waiting ? (Updates.onlyGroup === "flatpak" ? "flatpak" : (Updates.onlyGroup === "aur" ? (Updates.helperInfo.use || "AUR helper") : "pacman")) + " is asking something. Answer it in the terminal." : Updates.current
                         color: Updates.waiting ? Theme.warning : Theme.text2
                         font.family: Theme.sans; font.pixelSize: Theme.s(12)
                     }

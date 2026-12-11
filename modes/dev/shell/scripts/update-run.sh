@@ -13,6 +13,15 @@ id=${id//[^A-Za-z0-9._-]/}
 held=${TIDE_HELD:-}
 held=${held//[^A-Za-z0-9@._+,-]/}
 export TIDE_HELD=$held
+# optional scoped run: TIDE_ONLY_GROUP (flatpak | aur) and optional TIDE_ONLY_TARGET (ref/app id or pkg)
+only_group=${TIDE_ONLY_GROUP:-}
+case $only_group in
+    flatpak|aur) ;;
+    *) only_group="" ;;
+esac
+only_target=${TIDE_ONLY_TARGET:-}
+only_target=${only_target//[^A-Za-z0-9@._+\/-]/}
+while [[ "$only_target" == -* ]]; do only_target=${only_target#-}; done
 here=$(dirname "$(readlink -f "$0")")
 DIR="${XDG_RUNTIME_DIR:-$HOME/.cache}/tide-updates"
 mkdir -p "$DIR" && chmod 700 "$DIR"
@@ -56,10 +65,42 @@ step() {  # step <name> <command>
     return $rc
 }
 
+run_flatpak_group() {
+    if [ -n "$only_target" ]; then
+        step flatpak "flatpak update -y $(sh_quote "$only_target")"
+        return $?
+    fi
+    if [ -z "$held" ]; then
+        step flatpak "flatpak update -y"
+        return $?
+    fi
+    # every ref with an update except those whose app ID or full ref is in held
+    mapfile -t refs < <(
+        flatpak remote-ls --updates --columns=application,ref 2>/dev/null \
+        | awk -F'\t' -v h="$held" '
+            BEGIN { n = split(h, a, ","); for (i = 1; i <= n; i++) if (a[i] != "") skip[a[i]] = 1 }
+            { app=$1; ref=($2 != "" ? $2 : $1); if (ref != "" && !(app in skip) && !(ref in skip)) print ref }
+        ' | grep -E '^[A-Za-z0-9._+/-]+$'
+    )
+    if [ "${#refs[@]}" -gt 0 ]; then
+        flat_cmd="flatpak update -y"
+        for r in "${refs[@]}"; do flat_cmd+=" $(sh_quote "$r")"; done
+        step flatpak "$flat_cmd"
+        return $?
+    fi
+    return 0
+}
+
 if [ "$mode" = dry ]; then
-    # a rehearsal with the design's sample output: nothing is installed
-    fake=$(mktemp)
-    cat > "$fake" <<'EOF'
+    if [ "$only_group" = flatpak ]; then
+        msg=":: flatpak update -y${only_target:+ $(sh_quote "$only_target")}"
+        step flatpak "bash -c 'echo $(sh_quote "$msg"); sleep 2; echo \"Updates complete.\"'"
+    elif [ "$only_group" = aur ]; then
+        step aur "bash $(sh_quote "$here/aur-review.sh") dry $review $(sh_quote "$only_target")"
+    else
+        # a rehearsal with the design's sample output: nothing is installed
+        fake=$(mktemp)
+        cat > "$fake" <<'EOF'
 say() { printf '%s\n' "$1"; sleep "${2:-0.25}"; }
 say ':: Synchronizing package databases...' 0.6
 say ' core is up to date'; say ' extra is up to date'; say ' cachyos is up to date'
@@ -76,29 +117,27 @@ say 'warning: /etc/pacman.conf installed as /etc/pacman.conf.pacnew'
 say ':: Running post-transaction hooks...' 0.6
 say '(1/2) Updating linux initcpios...' 1; say '(2/2) Install DKMS modules' 1
 EOF
-    step pacman "bash $(sh_quote "$fake")"
-    [ "$aur" = 1 ] && step aur "bash $(sh_quote "$here/aur-review.sh") dry $review"
-    [ "$flat" = 1 ] && step flatpak "bash -c 'echo \":: flatpak update -y\"; sleep 2; echo \"Updates complete.\"'"
-    rm -f "$fake"
-    fake=""
+        step pacman "bash $(sh_quote "$fake")"
+        [ "$aur" = 1 ] && step aur "bash $(sh_quote "$here/aur-review.sh") dry $review"
+        [ "$flat" = 1 ] && step flatpak "bash -c 'echo \":: flatpak update -y\"; sleep 2; echo \"Updates complete.\"'"
+        rm -f "$fake"
+        fake=""
+    fi
 else
-    # snap-pac takes the before/after snapshots; SNAP_PAC_SKIP turns that off
-    [ -n "$held" ] && printf '%sHeld back (not updated): %s%s\n' "$D" "${held//,/, }" "$R"
-    ign=""; [ -n "$held" ] && ign=" --ignore $(sh_quote "$held")"
-    if [ "$snap" = 1 ]; then step pacman "sudo pacman -Syu$ign"; else step pacman "sudo env SNAP_PAC_SKIP=y pacman -Syu$ign"; fi
-    ok=$?
-    [ $ok = 0 ] && [ "$aur" = 1 ] && step aur "bash $(sh_quote "$here/aur-review.sh") real $review"
-    if [ $ok = 0 ] && [ "$flat" = 1 ]; then
-        if [ -z "$held" ]; then step flatpak "flatpak update -y"
-        else
-            # every app with an update except the held ones (nothing left: skipped)
-            mapfile -t apps < <(flatpak remote-ls --updates --columns=application 2>/dev/null | grep -vxF -f <(tr ',' '\n' <<< "$held") | grep -E '^[A-Za-z0-9._-]+$')
-            if [ "${#apps[@]}" -gt 0 ]; then
-                flat_cmd="flatpak update -y"
-                for a in "${apps[@]}"; do flat_cmd+=" $(sh_quote "$a")"; done
-                step flatpak "$flat_cmd"
-            fi
-        fi
+    [ -z "$only_target" ] && [ -n "$held" ] && printf '%sHeld back (not updated): %s%s\n' "$D" "${held//,/, }" "$R"
+    if [ "$only_group" = flatpak ]; then
+        run_flatpak_group
+        ok=$?
+    elif [ "$only_group" = aur ]; then
+        step aur "bash $(sh_quote "$here/aur-review.sh") real $review $(sh_quote "$only_target")"
+        ok=$?
+    else
+        # snap-pac takes the before/after snapshots; SNAP_PAC_SKIP turns that off
+        ign=""; [ -n "$held" ] && ign=" --ignore $(sh_quote "$held")"
+        if [ "$snap" = 1 ]; then step pacman "sudo pacman -Syu$ign"; else step pacman "sudo env SNAP_PAC_SKIP=y pacman -Syu$ign"; fi
+        ok=$?
+        [ $ok = 0 ] && [ "$aur" = 1 ] && step aur "bash $(sh_quote "$here/aur-review.sh") real $review"
+        [ $ok = 0 ] && [ "$flat" = 1 ] && run_flatpak_group
     fi
 fi
 
