@@ -16,14 +16,15 @@ PanelWindow {
     exclusionMode: ExclusionMode.Ignore
     // only glass is blurred: in dark mode the layer has a name the blur rule ignores
     WlrLayershell.namespace: Theme.surface === "glass" ? "tide-shell" : "tide-shell-dark"
-    WlrLayershell.layer: WlrLayer.Top
     // Settings steps aside while a file picker (Games.pick) is open, so it can take input
     readonly property bool settingsShown: IslandState.settingsOpen && !Games.picking && !IslandState.steppedAside
-    WlrLayershell.keyboardFocus: island.grabs || bar.panelOpen || settingsShown ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+    readonly property bool overlayActive: island.grabs || bar.panelOpen || settingsShown
+    WlrLayershell.layer: overlayActive ? WlrLayer.Overlay : WlrLayer.Top
+    WlrLayershell.keyboardFocus: overlayActive ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
 
     // while the island or a bar panel is open the whole layer takes input,
     // so a click anywhere else closes it
-    mask: island.grabs || bar.panelOpen || settingsShown ? null : inputRegion
+    mask: overlayActive ? null : inputRegion
     Region {
         id: inputRegion
         item: bar.leftGroup

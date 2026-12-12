@@ -15,7 +15,7 @@ PanelWindow {
     exclusionMode: ExclusionMode.Ignore
     mask: Region {}
     WlrLayershell.namespace: "tide-shadows"
-    WlrLayershell.layer: WlrLayer.Top
+    WlrLayershell.layer: (IslandState.ccOpen || IslandState.settingsOpen || IslandState.isTool(IslandState.mode)) ? WlrLayer.Overlay : WlrLayer.Top
     WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
 
     function effOpacity(it) {

@@ -29,18 +29,25 @@ ColumnLayout {
     readonly property var selMon: draft.find(m => m.name === sel) || draft[0] || null
     readonly property bool changed: JSON.stringify(strip(draft)) !== JSON.stringify(strip(live)) || mainName !== Theme.monitor
 
-    function strip(l) { return l.map(m => ({ n: m.name, w: m.w, h: m.h, hz: m.hz, x: m.x, y: m.y, s: m.scale, t: m.transform, v: m.vrr, b: m.bitdepth, c: m.cm, sb: m.sdrbrightness, ss: m.sdrsaturation })); }
+    function strip(l) {
+        return l.map(m => Object.assign({
+            n: m.name, w: m.w, h: m.h, hz: m.hz, x: m.x, y: m.y, s: m.scale, t: m.transform,
+            v: m.vrr, b: m.bitdepth, c: m.cm, sb: m.sdrbrightness, ss: m.sdrsaturation
+        }, Addons.hasHdr ? Addons.hdr.stripExtras(m) : ({})));
+    }
 
     // what monitors.conf says beyond the mode (Hyprland reports whether VRR is active
     // right now, not the setting, so the setting is read from the file)
     property var saved: ({})
+    property var hdrMeta: ({})
     FileView {
         id: confFile
         path: Quickshell.env("HOME") + "/.config/hypr/monitors.conf"
         printErrors: false
         onLoaded: {
             const s = {};
-            for (const line of text().split("\n")) {
+            const txt = text();
+            for (const line of txt.split("\n")) {
                 const k = line.match(/^\s*monitor\s*=\s*([^,]+),[^,]+,[^,]+,[\d.]+(.*)$/);
                 if (!k) continue;
                 const extra = {};
@@ -49,6 +56,7 @@ ColumnLayout {
                 s[k[1].trim()] = extra;
             }
             mo.saved = s;
+            mo.hdrMeta = Addons.hasHdr ? Addons.hdr.parseConf(txt) : ({});
             mo.reload();
         }
     }
@@ -77,16 +85,18 @@ ColumnLayout {
                     }
                     for (const r in modes) modes[r].sort((a, b) => b - a);
                     const sv = mo.saved[m.name] || {};
-                    return {
+                    const extras = Addons.hasHdr ? Addons.hdr.decorateMonitor(m, sv, mo.hdrMeta) : ({});
+                    return Object.assign({
                         name: m.name, model: m.model || "", desc: m.description || m.model || "",
                         w: m.width, h: m.height, hz: mo.hzText(m.refreshRate),
                         x: m.x, y: m.y, scale: m.scale, transform: m.transform,
                         vrr: sv.vrr !== undefined ? Number(sv.vrr) : 0,
                         bitdepth: sv.bitdepth !== undefined ? Number(sv.bitdepth) : (String(m.currentFormat).indexOf("2101010") >= 0 ? 10 : 8),
                         cm: sv.cm || m.colorManagementPreset || "srgb",
+                        hdrCapable: !m.hardwareDetails || m.hardwareDetails.hdr !== false,
                         sdrbrightness: Number(m.sdrBrightness || 1), sdrsaturation: Number(m.sdrSaturation || 1),
                         modes: modes, idx: 0
-                    };
+                    }, extras);
                 });
                 const existingIdx = {};
                 for (const prev of mo.live) if (prev.idx) existingIdx[prev.name] = prev.idx;
@@ -364,10 +374,13 @@ ColumnLayout {
         return "hl.monitor({ output = " + JSON.stringify(String(m.name)) + ", mode = " + JSON.stringify(m.w + "x" + m.h + "@" + m.hz) +
                ", position = " + JSON.stringify(m.x + "x" + m.y) + ", scale = " + m.scale + ", transform = " + m.transform +
                ", vrr = " + m.vrr + ", bitdepth = " + m.bitdepth + ", cm = " + JSON.stringify(String(m.cm)) +
-               ", sdrbrightness = " + m.sdrbrightness + ", sdrsaturation = " + m.sdrsaturation + " })";
+               ", sdrbrightness = " + m.sdrbrightness + ", sdrsaturation = " + m.sdrsaturation +
+               (Addons.hasHdr ? Addons.hdr.luaExtras(m) : "") + " })";
     }
     function push(list) {
-        if (list.length) Quickshell.execDetached(["hyprctl", "eval", list.map(luaFor).join("\n")]);
+        if (!list.length) return;
+        const code = list.map(luaFor).join("\n") + (Addons.hasHdr ? Addons.hdr.pushExtras(list) : "");
+        Quickshell.execDetached(["hyprctl", "eval", code]);
     }
     property var before: []
     function apply() {
@@ -382,9 +395,12 @@ ColumnLayout {
         confirming = false;
         tick.stop();
         pendingMain = mainName;
-        saver.command = ["python3", "-I", Quickshell.shellDir + "/scripts/monitors-save.py",
-            JSON.stringify(draft.map(m => ({ name: m.name, mode: m.w + "x" + m.h + "@" + m.hz, x: m.x, y: m.y, scale: m.scale, transform: m.transform,
-                vrr: m.vrr, bitdepth: m.bitdepth, cm: m.cm, sdrbrightness: m.sdrbrightness, sdrsaturation: m.sdrsaturation })))];
+        const saveScript = Addons.hasHdr ? Addons.hdr.saveScript : (Quickshell.shellDir + "/scripts/monitors-save.py");
+        saver.command = ["python3", "-I", saveScript,
+            JSON.stringify(draft.map(m => Object.assign({
+                name: m.name, mode: m.w + "x" + m.h + "@" + m.hz, x: m.x, y: m.y, scale: m.scale, transform: m.transform,
+                vrr: m.vrr, bitdepth: m.bitdepth, cm: m.cm, sdrbrightness: m.sdrbrightness, sdrsaturation: m.sdrsaturation
+            }, Addons.hasHdr ? Addons.hdr.saveEntry(m) : ({}))))];
         saver.running = true;
     }
     function undo() {
@@ -409,6 +425,9 @@ ColumnLayout {
             confFile.reload();
             const next = mo.pendingMain;
             mo.pendingMain = "";
+            if (next && /^[A-Za-z0-9._-]+$/.test(next)) {
+                Quickshell.execDetached(["sh", "-c", "command -v xrandr >/dev/null 2>&1 && xrandr --output \"$1\" --primary || true", "xrandr", next]);
+            }
             // last: moving the bar to another screen rebuilds this window
             if (next && next !== Theme.monitor) Theme.set("monitor", next);
         }
@@ -561,20 +580,30 @@ ColumnLayout {
                     anchors.fill: parent
                     enabled: !mo.confirming
                     cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+                    property real dragStartX: 0
+                    property real dragStartY: 0
                     drag.target: scr
-                    drag.threshold: 4
+                    drag.threshold: Theme.s(10)
                     drag.minimumX: -scr.width * 0.4
                     drag.maximumX: desk.width - scr.width * 0.6
                     drag.minimumY: -scr.height * 0.5
                     drag.maximumY: desk.height - scr.height * 0.5
                     onPressed: mo.sel = scr.modelData.name
                     drag.onActiveChanged: {
-                        if (drag.active) { scr.dragging = true; desk.updatePreview(scr); return; }
-                        // dropped: back to desk pixels, clear preview, then snap
+                        if (drag.active) {
+                            dragStartX = scr.x;
+                            dragStartY = scr.y;
+                            scr.dragging = true;
+                            desk.updatePreview(scr);
+                            return;
+                        }
+                        const movedPx = Math.hypot(scr.x - dragStartX, scr.y - dragStartY);
+                        // dropped: back to desk pixels, clear preview, then snap if moved deliberately
                         const nx = Math.round((scr.x - desk.ox) / desk.k + desk.minX);
                         const ny = Math.round((scr.y - desk.oy) / desk.k + desk.minY);
                         scr.dragging = false;
                         desk.dragPreview = null;
+                        if (movedPx < Theme.s(8)) return;
                         const d = mo.clone(mo.draft);
                         const m = d.find(v => v.name === scr.modelData.name);
                         m.x = nx; m.y = ny;
@@ -632,8 +661,15 @@ ColumnLayout {
     }
 
     // ---------- display options (same Apply / Keep) ----------
+    Loader {
+        visible: Addons.hasHdr && mo.selMon !== null
+        active: Addons.hasHdr
+        Layout.fillWidth: true
+        source: active ? Qt.resolvedUrl("MonitorsHdrCard.qml") : ""
+        onLoaded: if (item) item.mo = mo
+    }
     SCard {
-        visible: mo.selMon !== null
+        visible: !Addons.hasHdr && mo.selMon !== null
         title: "Display"
         SRow {
             label: "Variable refresh rate (VRR)"

@@ -54,10 +54,8 @@ Item {
         Notifications.markSeen();
     }
 
-    property string expand: ""          // "" | "net" | "bt" | "out" | "in"
+    property string expand: ""          // "" | "net" | "bt" | "out" | "in" | "movie"
     onExpandChanged: if (expand !== "bt") btOptsFor = ""
-    property bool rgbOk: false
-    Process { running: true; command: ["sh", "-c", "test -x \"$HOME/.local/bin/matugen-openrgb-sync\""]; onExited: code => cc.rgbOk = code === 0 }
 
     // ---------- helpers ----------
     readonly property string onBg: Theme.accent
@@ -296,35 +294,33 @@ Item {
         if (i.indexOf("microphone") >= 0) return Icons.mic;
         return Icons.bluetooth;
     }
+    function btBattery(d) {
+        if (!d) return -1;
+        if (d.batteryAvailable) return Math.round(d.battery * 100);
+        const addr = (d.address || "").toLowerCase();
+        const addrFlat = addr.replace(/[:-]/g, "");
+        const name = (d.name || d.deviceName || "").toLowerCase().trim();
+        const devs = Peripherals.devices || [];
+        for (let i = 0; i < devs.length; i++) {
+            const p = devs[i];
+            if (p.percent === undefined || p.percent === null) continue;
+            const pid = (p.id || "").toLowerCase();
+            const pidFlat = pid.replace(/[:-]/g, "");
+            if (addr !== "" && (pid.indexOf(addr) >= 0 || (addrFlat !== "" && pidFlat.indexOf(addrFlat) >= 0))) {
+                return Math.round(p.percent);
+            }
+            const pm = (p.model || "").toLowerCase().trim();
+            if (name !== "" && pm !== "" && (pm.indexOf(name) >= 0 || name.indexOf(pm) >= 0)) {
+                return Math.round(p.percent);
+            }
+        }
+        return -1;
+    }
 
     // ---------- stay awake: services/Idle.qml (shared with Settings) ----------
 
     // ---------- sound ----------
     // (sinks and volume live in services/Audio.qml, shared with the volume pop-up)
-
-    // ---------- lighting ----------
-    // "rgbBrightness" (10-100). Each apply takes ~2s (OpenRGB, headset, panels), so a
-    // drag applies the newest value as soon as the previous apply finishes.
-    property int rgbBrightness: Theme.opt("rgbBrightness", 10)
-    property bool rgbPending: false
-    function setRgb(v) {
-        rgbBrightness = Math.max(10, Math.min(100, v));
-        rgbDebounce.restart();
-    }
-    Timer {
-        id: rgbDebounce
-        interval: 150
-        onTriggered: {
-            if (rgbProc.running) { cc.rgbPending = true; return; }
-            Theme.set("rgbBrightness", cc.rgbBrightness);
-            rgbProc.command = ["bash", Quickshell.shellDir + "/scripts/rgb-apply.sh", String(cc.rgbBrightness)];
-            rgbProc.running = true;
-        }
-    }
-    Process {
-        id: rgbProc
-        onExited: if (cc.rgbPending) { cc.rgbPending = false; rgbDebounce.restart(); }
-    }
 
     // ---------- monitor brightness (DDC/CI via ddcutil) ----------
     // adjusts all connected DDC/CI monitors together over their I2C buses
@@ -445,7 +441,7 @@ Item {
         // ===== quick tiles =====
         GridLayout {
             Layout.fillWidth: true
-            columns: 3
+            columns: (Addons.hasMovie && Quickshell.screens.length > 1) ? 2 : 3
             columnSpacing: Theme.s(8)
             rowSpacing: Theme.s(8)
             uniformCellWidths: true
@@ -474,6 +470,29 @@ Item {
                 icon: Icons.cup
                 on: Idle.awake
                 onClicked: Idle.awake = !Idle.awake
+            }
+            QuickTile {
+                visible: Addons.hasMovie && Quickshell.screens.length > 1
+                title: "Movie"
+                sub: !Addons.movie ? ""
+                     : Addons.movie.active
+                       ? (Addons.movie.sleepActive ? Addons.movie.keepScreen + " · " + Addons.movie.sleepLabel : Addons.movie.keepScreen + " lit")
+                       : (Addons.movie.sleepActive ? "Sleep in " + Addons.movie.sleepLabel : "Black out other screens")
+                icon: Icons.film
+                on: !!Addons.movie && (Addons.movie.active || Addons.movie.sleepActive)
+                chevron: cc.expand === "movie" ? Icons.chevronUp : Icons.chevronDown
+                expanded: cc.expand === "movie"
+                splitChevron: true
+                onChevronClicked: cc.expand = cc.expand === "movie" ? "" : "movie"
+                onClicked: {
+                    if (!Addons.movie) return;
+                    if (Addons.movie.active) {
+                        Addons.movie.stop();
+                    } else {
+                        cc.closeRequested();
+                        Addons.movie.start();
+                    }
+                }
             }
         }
 
@@ -660,6 +679,10 @@ Item {
                     id: brow
                     required property var modelData
                     readonly property bool openOpts: cc.btOptsFor === modelData.address
+                    readonly property int bat: {
+                        Peripherals.devices;
+                        return cc.btBattery(brow.modelData);
+                    }
                     Layout.fillWidth: true
                     spacing: Theme.s(4)
                     ListRow {
@@ -668,8 +691,13 @@ Item {
                         iconColor: brow.modelData.connected ? Theme.text : Theme.muted
                         title: brow.modelData.name || brow.modelData.deviceName
                         sub: brow.modelData.connected
-                             ? "Connected" + (brow.modelData.batteryAvailable ? " · " + Math.round(brow.modelData.battery * 100) + "%" : "")
+                             ? ("Connected" + (brow.bat >= 0 ? " · " + brow.bat + "%" : ""))
                              : "Paired"
+                        quickIcon: brow.modelData.connected ? Icons.power : ""
+                        onQuickClicked: {
+                            cc.btOptsFor = "";
+                            brow.modelData.disconnect();
+                        }
                         trailing: brow.openOpts ? Icons.chevronDown : (brow.modelData.connected ? Icons.check : Icons.chevronRight)
                         onClicked: cc.btOptsFor = brow.openOpts ? "" : brow.modelData.address
                     }
@@ -714,6 +742,18 @@ Item {
                 Layout.bottomMargin: Theme.s(4)
                 text: "Put the device in pairing mode to see it here"
                 px: Theme.s(11); color: Theme.muted
+            }
+        }
+
+        // ===== optional local movie mode options (bar/MovieCardAddon.qml) =====
+        Loader {
+            visible: Addons.hasMovie && cc.expand === "movie" && Quickshell.screens.length > 1
+            active: visible
+            Layout.fillWidth: true
+            source: active ? Qt.resolvedUrl("MovieCardAddon.qml") : ""
+            onLoaded: if (item) {
+                item.onBg = Qt.binding(() => cc.onBg);
+                item.closeRequested.connect(cc.closeRequested);
             }
         }
 
@@ -792,10 +832,9 @@ Item {
             }
         }
 
-        // ===== lighting: RGB brightness (optional OpenRGB helper) and external monitor
-        // hardware brightness (DDC/CI via ddcutil) =====
+        // ===== lighting: external monitor brightness (DDC/CI via ddcutil) and optional local RGB =====
         Card {
-            visible: cc.rgbOk || cc.monOk
+            visible: Addons.rgbOk || cc.monOk
             padding: Theme.s(12)
             hPadding: Theme.s(14)
             spacing: Theme.s(8)
@@ -804,39 +843,24 @@ Item {
                 Layout.fillWidth: true
                 T { text: "Lighting"; px: Theme.s(14); weight: Font.DemiBold; Layout.fillWidth: true }
                 T {
-                    visible: !(cc.rgbOk && cc.monOk)
-                    text: cc.rgbOk ? "RGB" : (cc.monDisplays.length > 1 ? "Monitor brightness · " + cc.monDisplays.length : "Monitor brightness")
+                    visible: !(Addons.rgbOk && cc.monOk)
+                    text: Addons.rgbOk ? "RGB" : (cc.monDisplays.length > 1 ? "Monitor brightness · " + cc.monDisplays.length : "Monitor brightness")
                     px: Theme.s(12); color: Theme.muted
                 }
             }
-            ColumnLayout {
-                visible: cc.rgbOk
+            Loader {
+                visible: Addons.rgbOk
+                active: Addons.rgbOk
                 Layout.fillWidth: true
-                spacing: Theme.s(4)
-                T { visible: cc.monOk; text: "RGB"; px: Theme.s(11); color: Theme.muted }
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: Theme.s(10)
-                    Icon { path: Icons.sun; color: Theme.muted }
-                    VolumeSlider {
-                        Layout.fillWidth: true
-                        value: (cc.rgbBrightness - 10) / 90
-                        onMoved: v => cc.setRgb(10 + Math.round(v * 90))
-                    }
-                    T {
-                        Layout.preferredWidth: Theme.s(22)
-                        horizontalAlignment: Text.AlignRight
-                        text: cc.rgbBrightness
-                        px: Theme.s(11); mono: true; color: Theme.muted
-                    }
-                }
+                source: active ? Qt.resolvedUrl("RgbRowAddon.qml") : ""
+                onLoaded: if (item) item.showHeader = Qt.binding(() => cc.monOk)
             }
             ColumnLayout {
                 visible: cc.monOk
                 Layout.fillWidth: true
                 spacing: Theme.s(4)
                 T {
-                    visible: cc.rgbOk
+                    visible: Addons.rgbOk
                     text: cc.monDisplays.length > 1
                         ? "Monitor brightness · " + cc.monDisplays.length + " displays"
                         : "Monitor brightness"
@@ -1178,6 +1202,8 @@ Item {
         property string chevron: ""
         property bool on: false
         property bool expanded: false
+        property bool splitChevron: false
+        signal chevronClicked()
         Layout.fillWidth: true
         implicitHeight: tileCol.implicitHeight + Theme.s(24)
         radius: Theme.s(16)
@@ -1204,7 +1230,16 @@ Item {
                     Icon { anchors.centerIn: parent; path: qt.icon; color: qt.on ? Theme.ink : Theme.muted }
                 }
                 Item { Layout.fillWidth: true }
-                Icon { visible: qt.chevron !== ""; path: qt.chevron; size: Theme.s(14); color: Theme.muted }
+                Icon { visible: qt.chevron !== "" && !qt.splitChevron; path: qt.chevron; size: Theme.s(14); color: Theme.muted }
+                HoverButton {
+                    visible: qt.chevron !== "" && qt.splitChevron
+                    implicitWidth: Theme.s(26); implicitHeight: Theme.s(26)
+                    radius: Theme.s(8)
+                    hoverFill: false
+                    color: hovered ? Theme.white(0.14) : "transparent"
+                    onClicked: qt.chevronClicked()
+                    Icon { anchors.centerIn: parent; path: qt.chevron; size: Theme.s(14); color: Theme.muted }
+                }
             }
             ColumnLayout {
                 Layout.fillWidth: true
@@ -1226,6 +1261,8 @@ Item {
         property real trailingStroke: 1.6
         property color trailingColor: Theme.muted
         property string action: ""
+        property string quickIcon: ""
+        signal quickClicked()
         Layout.fillWidth: true
         implicitHeight: rowHeight
         radius: Theme.s(11)
@@ -1240,6 +1277,15 @@ Item {
                 spacing: 1
                 T { Layout.fillWidth: true; elide: Text.ElideRight; text: lr.title; px: Theme.s(12.5); weight: Font.Medium }
                 T { text: lr.sub; px: Theme.s(11); color: Theme.muted }
+            }
+            HoverButton {
+                visible: lr.quickIcon !== ""
+                implicitWidth: Theme.s(28); implicitHeight: Theme.s(28)
+                radius: Theme.s(8)
+                hoverFill: false
+                color: hovered ? Theme.white(0.14) : Theme.white(0.06)
+                onClicked: lr.quickClicked()
+                Icon { anchors.centerIn: parent; path: lr.quickIcon; size: Theme.s(13); color: parent.hovered ? Theme.text : Theme.muted }
             }
             Icon { visible: lr.trailing !== ""; path: lr.trailing; size: Theme.s(14); stroke: lr.trailingStroke; color: lr.trailingColor }
             Rectangle {

@@ -12,32 +12,36 @@ do
     local f = io.open(TIDE .. "/hypr/local.lua", "r")
     if f then f:close(); LOCAL = dofile(TIDE .. "/hypr/local.lua") end
 end
-local monitorKeys = { transform = true, vrr = true, bitdepth = true, cm = "string", sdrbrightness = true, sdrsaturation = true }
-do
-    local monPath = os.getenv("HOME") .. "/.config/hypr/monitors.conf"
-    local monFile = io.open(monPath, "r")
-    local loadedMon = false
-    if monFile then
-        for line in monFile:lines() do
-            local output, mode, position, scale, rest = line:match("^%s*monitor%s*=%s*([^,]*),%s*([^,]+),%s*([^,]+),%s*([%d%.]+)%s*(.-)%s*$")
-            if output then
-                local m = { output = output, mode = mode, position = position, scale = tonumber(scale) }
-                for k, v in rest:gmatch(",%s*([%a_]+)%s*,%s*([^,%s]+)") do
-                    if monitorKeys[k] == "string" then m[k] = v
-                    elseif monitorKeys[k] and tonumber(v) then m[k] = tonumber(v) end
+if LOCAL and LOCAL.loadMonitors then
+    LOCAL.loadMonitors()
+else
+    local monitorKeys = { transform = true, vrr = true, bitdepth = true, cm = "string", sdrbrightness = true, sdrsaturation = true }
+    do
+        local monPath = os.getenv("HOME") .. "/.config/hypr/monitors.conf"
+        local monFile = io.open(monPath, "r")
+        local loadedMon = false
+        if monFile then
+            for line in monFile:lines() do
+                local output, mode, position, scale, rest = line:match("^%s*monitor%s*=%s*([^,]*),%s*([^,]+),%s*([^,]+),%s*([%d%.]+)%s*(.-)%s*$")
+                if output then
+                    local m = { output = output, mode = mode, position = position, scale = tonumber(scale) }
+                    for k, v in rest:gmatch(",%s*([%a_]+)%s*,%s*([^,%s]+)") do
+                        if monitorKeys[k] == "string" then m[k] = v
+                        elseif monitorKeys[k] and tonumber(v) then m[k] = tonumber(v) end
+                    end
+                    hl.monitor(m)
+                    loadedMon = true
                 end
-                hl.monitor(m)
-                loadedMon = true
             end
+            monFile:close()
         end
-        monFile:close()
+        if not loadedMon then
+            hl.monitor({ output = "", mode = "preferred", position = "auto", scale = 1 })
+        end
     end
-    if not loadedMon then
-        hl.monitor({ output = "", mode = "preferred", position = "auto", scale = 1 })
-    end
+    hl.config({ ["render.cm_auto_hdr"] = 1 })
+    hl.config({ ["quirks.prefer_hdr"] = 2 })
 end
-hl.config({ ["render.cm_auto_hdr"] = 1 })
-hl.config({ ["quirks.prefer_hdr"] = 2 })
 hl.config({ ["general.resize_on_border"] = false })
 hl.config({ ["general.allow_tearing"] = false })
 hl.config({ ["decoration.rounding_power"] = 2 })
@@ -166,6 +170,11 @@ hl.window_rule({ ["name"] = "fix-xwayland-drags", ["no_focus"] = true, match = {
 hl.window_rule({ ["name"] = "move-hyprland-run", ["move"] = "19 monitor_h-120", ["float"] = true, match = { ["class"] = "hyprland-run" } })
 -- Tide: the updates panel runs pacman in this floating terminal
 hl.window_rule({ ["name"] = "tide-updates", ["float"] = true, ["size"] = "1120 720", ["center"] = true, ["rounding"] = 18, ["no_blur"] = true, match = { ["class"] = "tide-updates" } })
+-- Tide: Gamescope sessions (Mod+G Game Launcher) open in true fullscreen as game content
+-- (gamescope --backend wayland -f can miss initial fullscreen under libdecor)
+hl.window_rule({ ["name"] = "tide-gamescope", ["content"] = "game", ["fullscreen"] = true, ["fullscreen_state"] = "2 2", ["suppress_event"] = "fullscreenoutput", match = { ["class"] = "^gamescope$" } })
+-- Tide: keep Steam/Proton games on the monitor where your cursor/focus is instead of letting fullscreen move them to another monitor
+hl.window_rule({ ["name"] = "tide-steam-games", ["content"] = "game", ["suppress_event"] = "fullscreenoutput", match = { ["class"] = "^(steam_app_.*|.*\\.exe)$" } })
 hl.config({ ["general.layout"] = "dwindle" })
 hl.config({ ["cursor.no_warps"] = false })
 hl.config({ ["decoration.blur.new_optimizations"] = true })
@@ -200,6 +209,17 @@ hl.on("hyprland.start", function()
         .. "else exec qs -p \"" .. shellDir .. "\"; fi; fi"
     )
     -- clipboard history watchers are managed on demand by Tide's shell (ClipHist.qml)
+    local mainMon = ""
+    do
+        local tf = io.open(TIDE .. "/modes/dev/theme.json", "r")
+        if tf then
+            mainMon = tf:read("*a"):match('"monitor"%s*:%s*"([%w._-]+)"') or ""
+            tf:close()
+        end
+    end
+    if mainMon ~= "" then
+        hl.exec_cmd("command -v xrandr >/dev/null 2>&1 && xrandr --output " .. mainMon .. " --primary || true")
+    end
     if LOCAL and LOCAL.start then LOCAL.start() end
 end)
 

@@ -5,14 +5,44 @@
 #   monitor-brightness.sh set <0..100> [bus[:max] ...]
 
 detect_buses() {
-    ddcutil --skip-ddc-checks detect --brief 2>/dev/null | awk '
-        /^Display [0-9]+/ { valid = 1; next }
-        /^[^[:space:]]/   { valid = 0; next }
-        valid && /I2C bus:.*\/dev\/i2c-[0-9]+/ {
-            sub(/.*\/dev\/i2c-/, "")
-            sub(/[^0-9].*/, "")
-            if ($0 != "" && !seen[$0]++) print $0
+    local hdr_list=""
+    if command -v hyprctl >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
+        hdr_list=$(hyprctl monitors -j 2>/dev/null | python3 -I -c '
+import json, sys
+try:
+    for m in json.load(sys.stdin):
+        if m.get("colorManagementPreset") in ("hdr", "hdredid") and m.get("name"):
+            print(m["name"])
+except Exception:
+    pass
+' 2>/dev/null || true)
+    fi
+
+    ddcutil --skip-ddc-checks detect --brief 2>/dev/null | awk -v hdr="$hdr_list" '
+        BEGIN {
+            n = split(hdr, a, "\n")
+            for (i = 1; i <= n; i++) if (a[i] != "") is_hdr[a[i]] = 1
         }
+        function flush() {
+            if (valid && bus != "" && !(conn in is_hdr) && !seen[bus]++) print bus
+            valid = 0; bus = ""; conn = ""
+        }
+        /^Display [0-9]+/ { flush(); valid = 1; next }
+        /^[^[:space:]]/   { flush(); next }
+        valid && /I2C bus:.*\/dev\/i2c-[0-9]+/ {
+            bus = $0
+            sub(/.*\/dev\/i2c-/, "", bus)
+            sub(/[^0-9].*/, "", bus)
+            next
+        }
+        valid && /DRM connector:/ {
+            conn = $0
+            sub(/.*DRM connector:[[:space:]]*/, "", conn)
+            sub(/^card[0-9]+-/, "", conn)
+            sub(/[[:space:]].*/, "", conn)
+            next
+        }
+        END { flush() }
     '
 }
 
