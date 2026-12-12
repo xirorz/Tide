@@ -4,7 +4,7 @@
 # open (services/Games.qml) and prints one word per press:
 #   present <name> | none                 at start and when a pad comes or goes
 #   up down left right                    D-pad or left stick (held: repeats)
-#   ok back fav search prev next play     A, B, Y, X, LB, RB, Start
+#   ok back options fav prev next sidebar play jump   A, B, Y, X, LB, RB, View, Start, R3
 #   gamepad.py guide                      always on: prints "guide" when the Guide / Home /
 #                                         PS button is pressed (held 1 s while a fullscreen
 #                                         window has focus, so a game keeps it)
@@ -15,9 +15,9 @@
 import fcntl, glob, os, select, struct, sys, time
 
 EV_KEY, EV_ABS = 1, 3
-BUTTONS = {304: "ok", 305: "back", 308: "fav", 307: "search", 310: "prev", 311: "next", 315: "play",
+BUTTONS = {304: "ok", 305: "back", 308: "options", 307: "fav", 310: "prev", 311: "next", 314: "sidebar", 315: "play", 318: "jump",
            544: "up", 545: "down", 546: "left", 547: "right"}
-SONY = {307: "fav", 308: "search"}       # triangle (top) and square (left)
+SONY = {307: "options", 308: "fav"}       # triangle (top) and square (left)
 GUIDE = 316
 FMT = "llHHi"
 SIZE = struct.calcsize(FMT)

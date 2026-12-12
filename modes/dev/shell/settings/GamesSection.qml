@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Layouts
+import Quickshell.Widgets
 import ".."
 import "../components"
 import "../services"
@@ -54,6 +55,129 @@ ColumnLayout {
             label: "Pause local AI while playing"
             sub: "Frees the graphics memory the local AI uses while a game runs (not active yet)"
             SToggle { on: Games.pauseAi; onToggled: Games.setPauseAi(!on) }
+        }
+    }
+
+    // ---- Steam-style minimal FPS counter (MangoHud fps_only, live inotify reload) ----
+    SCard {
+        title: "FPS counter"
+        SRow {
+            label: "Position"
+            sub: Games.mangoFound
+                ? "Just the number, no background. Applies to games launched from Mod + G and updates live."
+                : "Install mangohud to enable the in-game FPS counter."
+            last: !Games.mangoFound
+            SSegment {
+                accentOn: true
+                value: Games.fpsPosition
+                options: [
+                    { label: "Off", value: "off", enabled: Games.mangoFound },
+                    { label: "Top L", value: "top-left", enabled: Games.mangoFound },
+                    { label: "Top R", value: "top-right", enabled: Games.mangoFound },
+                    { label: "Bot L", value: "bottom-left", enabled: Games.mangoFound },
+                    { label: "Bot R", value: "bottom-right", enabled: Games.mangoFound }
+                ]
+                onPicked: v => Games.setFpsPosition(v)
+            }
+        }
+        SRow {
+            visible: Games.mangoFound
+            label: "High contrast"
+            sub: "Bright green number with dark outline so it stays readable over bright and dark scenes"
+            Row {
+                spacing: Theme.s(12)
+                ClippingRectangle {
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Theme.s(64); height: Theme.s(28); radius: Theme.s(7)
+                    color: "#141416"
+                    Rectangle { x: parent.width / 2; y: 0; width: parent.width / 2; height: parent.height; color: "#EBEBEB" }
+                    Text {
+                        anchors.centerIn: parent
+                        text: "120"
+                        font.family: Theme.mono; font.pixelSize: Theme.s(13); font.weight: Font.Bold
+                        color: Games.fpsContrast ? "#39FF14" : "#E5E5E5"
+                        opacity: Games.fpsContrast ? 1.0 : 0.85
+                        style: Text.Outline; styleColor: "#000000"
+                    }
+                    Rectangle { anchors.fill: parent; radius: parent.radius; color: "transparent"; border.width: 1; border.color: Theme.white(0.18) }
+                }
+                SToggle { anchors.verticalCenter: parent.verticalCenter; on: Games.fpsContrast; onToggled: Games.setFpsContrast(!on) }
+            }
+        }
+        SRow {
+            visible: Games.mangoFound
+            last: true
+            label: "Size"
+            sub: "Number size in the corner"
+            SSegment {
+                value: Games.fpsSize
+                options: [
+                    { label: "Small", value: "small" },
+                    { label: "Medium", value: "medium" },
+                    { label: "Large", value: "large" }
+                ]
+                onPicked: v => Games.setFpsSize(v)
+            }
+        }
+    }
+
+    // ---- Gamescope session wrapping ----
+    SCard {
+        title: "Gamescope"
+        SRow {
+            label: "Wrap games with Gamescope"
+            sub: Games.gamescopeFound
+                ? "Runs PC, emulator, and Lutris games from Mod + G in a Gamescope session matched to your display. Steam games use their own Steam Launch Options."
+                : "Install gamescope to enable Gamescope wrapping."
+            last: !Games.gamescopeFound || !Games.gamescopeEnabled
+            SToggle { on: Games.gamescopeFound && Games.gamescopeEnabled; onToggled: if (Games.gamescopeFound) Games.setGamescopeEnabled(!Games.gamescopeEnabled) }
+        }
+        SRow {
+            visible: Games.gamescopeFound && Games.gamescopeEnabled
+            label: "Display mode"
+            sub: "Fullscreen isolates the game at native monitor resolution and refresh rate"
+            SSegment {
+                value: Games.gamescopeFullscreen ? "fullscreen" : "borderless"
+                options: [
+                    { label: "Fullscreen", value: "fullscreen" },
+                    { label: "Borderless", value: "borderless" }
+                ]
+                onPicked: v => Games.setGamescopeFullscreen(v === "fullscreen")
+            }
+        }
+        SRow {
+            visible: Games.gamescopeFound && Games.gamescopeEnabled
+            label: "HDR passthrough"
+            sub: "Passes --hdr-enabled and DXVK_HDR=1 when your display supports HDR"
+            SToggle { on: Games.gamescopeHdr; onToggled: Games.setGamescopeHdr(!on) }
+        }
+        SRow {
+            visible: Games.gamescopeFound && Games.gamescopeEnabled
+            last: true
+            label: "Adaptive sync (VRR)"
+            sub: "Passes --adaptive-sync when your display supports variable refresh rate"
+            SToggle { on: Games.gamescopeVrr; onToggled: Games.setGamescopeVrr(!on) }
+        }
+    }
+
+    // ---- Bluetooth controller idle auto-off ----
+    SCard {
+        title: "Controller"
+        SRow {
+            last: true
+            label: "Auto-off when idle"
+            sub: "Disconnects Bluetooth controllers after inactivity so they power off automatically"
+            SSegment {
+                value: Games.controllerIdleMinutes
+                options: [
+                    { label: "Off", value: 0 },
+                    { label: "5 min", value: 5 },
+                    { label: "10 min", value: 10 },
+                    { label: "15 min", value: 15 },
+                    { label: "30 min", value: 30 }
+                ]
+                onPicked: v => Games.setControllerIdleMinutes(v)
+            }
         }
     }
 

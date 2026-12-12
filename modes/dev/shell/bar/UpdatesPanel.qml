@@ -44,6 +44,7 @@ Item {
 
     // which groups are expanded (System starts open)
     property var groupsOpen: ({ system: true, apps: false, aur: false, flatpak: false })
+    property bool recentOpen: false
     // "checked 12 min ago" ticks while the panel is open
     property real now: Date.now()
     Timer { interval: 30000; repeat: true; running: up.open; onTriggered: up.now = Date.now() }
@@ -74,8 +75,8 @@ Item {
                 Layout.fillWidth: true
                 spacing: Theme.s(3)
                 Text {
-                    text: up.phase === "busy" ? "Updating"
-                        : up.phase === "done" ? (Updates.failed ? "Update stopped" : "Up to date")
+                    text: up.phase === "busy" ? (Updates.runAction === "uninstall" ? "Uninstalling" : "Updating")
+                        : up.phase === "done" ? (Updates.failed ? (Updates.runAction === "uninstall" ? "Uninstall stopped" : "Update stopped") : (Updates.runAction === "uninstall" ? "Uninstalled" : "Up to date"))
                         : Updates.count === 0 ? (Updates.checking ? "Checking…" : Updates.listed > 0 ? "Up to date · " + Updates.listed + " held back" : "Up to date")
                         : Updates.count + (Updates.count === 1 ? " update ready" : " updates ready")
                     color: Theme.text
@@ -162,7 +163,7 @@ Item {
                 id: flick
                 Layout.fillWidth: true
                 Layout.preferredHeight: Math.min(Theme.s(470), groupsCol.implicitHeight)
-                visible: Updates.listed > 0
+                visible: Updates.listed > 0 || Updates.recent.length > 0
                 contentHeight: groupsCol.implicitHeight
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
@@ -242,15 +243,16 @@ Item {
                                         readonly property bool held: Updates.isHeld(modelData)
                                         readonly property bool canInstallOne: grp.canRunGroup
                                         readonly property bool actionsOpen: rowHover.hovered || row.held
+                                        readonly property bool showFullActions: row.canInstallOne && rowHover.hovered
                                         width: grpCol.width; height: Theme.s(34)
                                         opacity: held ? 0.55 : 1
-                                        // hover: Install (Flatpak/AUR only) + Hold (skip it until you release it) / Release
+                                        // hover: Install + Hold/Release + Uninstall (Flatpak/AUR), or Hold/Release (repo)
                                         HoverHandler { id: rowHover }
                                         Rectangle { width: parent.width; height: 1; color: Theme.white(0.05) }
                                         // name + repo | from → to | size (64px)
                                         Text {
                                             anchors.left: parent.left; anchors.leftMargin: Theme.s(12)
-                                            anchors.right: ver.left; anchors.rightMargin: Theme.s(10)
+                                            anchors.right: ver.visible ? ver.left : actionsRow.left; anchors.rightMargin: Theme.s(10)
                                             anchors.verticalCenter: parent.verticalCenter
                                             elide: Text.ElideRight
                                             textFormat: Text.StyledText
@@ -259,6 +261,7 @@ Item {
                                         }
                                         Text {
                                             id: ver
+                                            visible: !row.showFullActions
                                             anchors.right: row.actionsOpen ? actionsRow.left : size.left
                                             anchors.rightMargin: Theme.s(10)
                                             anchors.verticalCenter: parent.verticalCenter
@@ -285,9 +288,9 @@ Item {
                                             anchors.verticalCenter: parent.verticalCenter
                                             spacing: Theme.s(4)
                                             HoverButton {
-                                                visible: row.canInstallOne
+                                                visible: row.showFullActions
                                                 enabled: Updates.phase !== "busy"
-                                                width: Theme.s(54); height: Theme.s(24); radius: Theme.s(8)
+                                                width: Theme.s(50); height: Theme.s(24); radius: Theme.s(8)
                                                 color: Theme.accentSoft
                                                 onClicked: Updates.installOne(grp.modelData.key, row.modelData)
                                                 Text {
@@ -299,7 +302,7 @@ Item {
                                             }
                                             HoverButton {
                                                 enabled: Updates.phase !== "busy"
-                                                width: row.canInstallOne ? Theme.s(54) : Theme.s(68); height: Theme.s(24); radius: Theme.s(8)
+                                                width: row.showFullActions ? Theme.s(52) : Theme.s(68); height: Theme.s(24); radius: Theme.s(8)
                                                 color: row.held ? Theme.accentSoft : Theme.white(0.07)
                                                 onClicked: Updates.setHeld(row.modelData, !row.held)
                                                 Text {
@@ -309,7 +312,94 @@ Item {
                                                     font.family: Theme.sans; font.pixelSize: Theme.s(11); font.weight: Font.Medium
                                                 }
                                             }
+                                            HoverButton {
+                                                visible: row.showFullActions
+                                                enabled: Updates.phase !== "busy"
+                                                width: Theme.s(62); height: Theme.s(24); radius: Theme.s(8)
+                                                hoverFill: false
+                                                color: Qt.rgba(1, 69 / 255, 58 / 255, hovered ? 0.26 : 0.14)
+                                                onClicked: Updates.uninstallOne(grp.modelData.key, row.modelData)
+                                                Text {
+                                                    anchors.centerIn: parent
+                                                    text: "Uninstall"
+                                                    color: Theme.red
+                                                    font.family: Theme.sans; font.pixelSize: Theme.s(11); font.weight: Font.Medium
+                                                }
+                                            }
                                         }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    ClippingRectangle {
+                        id: recGrp
+                        visible: Updates.recent.length > 0
+                        width: groupsCol.width
+                        height: recCol.implicitHeight
+                        radius: Theme.s(14)
+                        color: Theme.tile
+                        Column {
+                            id: recCol
+                            width: parent.width
+                            Item {
+                                width: parent.width; height: Theme.s(40)
+                                HoverButton {
+                                    anchors.fill: parent; radius: 0
+                                    onClicked: up.recentOpen = !up.recentOpen
+                                    Row {
+                                        anchors.left: parent.left; anchors.leftMargin: Theme.s(12)
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        spacing: Theme.s(8)
+                                        Text { anchors.verticalCenter: parent.verticalCenter; text: "Recently updated"; color: Theme.text; font.family: Theme.sans; font.pointSize: Theme.sf(9.375); font.weight: Font.DemiBold }
+                                        Text { anchors.verticalCenter: parent.verticalCenter; text: Updates.recent.length; color: Theme.muted; font.family: Theme.mono; font.pixelSize: Theme.s(11) }
+                                        Text { anchors.verticalCenter: parent.verticalCenter; text: "48h"; color: Theme.muted; opacity: 0.75; font.family: Theme.mono; font.pixelSize: Theme.s(10.5) }
+                                    }
+                                    Icon {
+                                        anchors.right: parent.right; anchors.rightMargin: Theme.s(12)
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        path: up.recentOpen ? Icons.chevronUp : Icons.chevronDown
+                                        size: Theme.s(13); color: Theme.muted
+                                    }
+                                }
+                            }
+                            Repeater {
+                                model: up.recentOpen ? Updates.recent : []
+                                delegate: Item {
+                                    id: rrow
+                                    required property var modelData
+                                    width: recCol.width; height: Theme.s(34)
+                                    Rectangle { width: parent.width; height: 1; color: Theme.white(0.05) }
+                                    Text {
+                                        anchors.left: parent.left; anchors.leftMargin: Theme.s(12)
+                                        anchors.right: rver.left; anchors.rightMargin: Theme.s(10)
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        elide: Text.ElideRight
+                                        textFormat: Text.StyledText
+                                        text: rrow.modelData.name + (rrow.modelData.action !== "upgraded" ? " <font color='#7C7C82' size='1'>" + rrow.modelData.action + "</font>" : "")
+                                        color: Theme.text; font.family: Theme.sans; font.pixelSize: Theme.s(12)
+                                    }
+                                    Text {
+                                        id: rver
+                                        anchors.right: rwhen.left; anchors.rightMargin: Theme.s(10)
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: Math.min(implicitWidth, Theme.s(180))
+                                        elide: Text.ElideMiddle
+                                        textFormat: Text.StyledText
+                                        text: rrow.modelData.from
+                                            ? rrow.modelData.from + " <font color='" + Theme.accent + "'>→</font> <font color='#E5E5EA'>" + rrow.modelData.to + "</font>"
+                                            : "<font color='#E5E5EA'>" + rrow.modelData.to + "</font>"
+                                        color: Theme.muted; font.family: Theme.mono; font.pixelSize: Theme.s(11)
+                                    }
+                                    Text {
+                                        id: rwhen
+                                        anchors.right: parent.right; anchors.rightMargin: Theme.s(12)
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: Theme.s(64)
+                                        horizontalAlignment: Text.AlignRight
+                                        text: { up.now; return Updates.ago(rrow.modelData.when); }
+                                        color: Theme.muted; font.family: Theme.mono; font.pixelSize: Theme.s(11)
                                     }
                                 }
                             }
@@ -391,7 +481,7 @@ Item {
                     Text {
                         Layout.fillWidth: true
                         elide: Text.ElideRight
-                        text: Updates.waiting ? (Updates.onlyGroup === "flatpak" ? "flatpak" : (Updates.onlyGroup === "aur" ? (Updates.helperInfo.use || "AUR helper") : "pacman")) + " is asking something. Answer it in the terminal." : Updates.current
+                        text: Updates.waiting ? (Updates.onlyGroup === "flatpak" ? "flatpak" : (Updates.onlyGroup === "aur" && Updates.runAction !== "uninstall" ? (Updates.helperInfo.use || "AUR helper") : "pacman")) + " is asking something. Answer it in the terminal." : Updates.current
                         color: Updates.waiting ? Theme.warning : Theme.text2
                         font.family: Theme.sans; font.pixelSize: Theme.s(12)
                     }
@@ -430,7 +520,11 @@ Item {
                         Layout.fillWidth: true
                         spacing: Theme.s(2)
                         Text {
-                            text: Updates.failed ? "Some updates didn't finish" : Updates.doneN + (Updates.doneN === 1 ? " package updated" : " packages updated")
+                            text: Updates.failed
+                                ? (Updates.runAction === "uninstall" ? "Uninstall didn't finish" : "Some updates didn't finish")
+                                : (Updates.runAction === "uninstall"
+                                    ? ((Updates.targetLabel || "Package") + " uninstalled")
+                                    : (Updates.doneN + (Updates.doneN === 1 ? " package updated" : " packages updated")))
                             color: Theme.text; font.family: Theme.sans; font.pixelSize: Theme.s(13); font.weight: Font.DemiBold
                         }
                         Text {

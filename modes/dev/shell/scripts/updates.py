@@ -4,7 +4,7 @@
 # yay or paru -Qua (AUR; scripts/aur-helper.sh) and flatpak. Also lists Arch and CachyOS news posted since the
 # last full upgrade.
 import html, json, os, re, shutil, subprocess, sys, urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 
 # packages that only take effect after a restart
@@ -95,6 +95,45 @@ def flatpak():
     return rows
 
 
+RECENT_RE = re.compile(r"^\[([^\]]+)\]\s+\[ALPM\]\s+(upgraded|installed|downgraded|removed)\s+(\S+)\s+\(([^)]+)\)")
+
+
+def recent(hours=48, limit=60):
+    try:
+        with open("/var/log/pacman.log", "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            size = fh.tell()
+            start = max(0, size - 262144)
+            fh.seek(start)
+            data = fh.read().decode("utf-8", "replace")
+            if start > 0 and "\n" in data:
+                data = data.split("\n", 1)[1]
+    except Exception:
+        return []
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=hours)
+    rows = []
+    for line in data.splitlines():
+        m = RECENT_RE.match(line)
+        if not m:
+            continue
+        ts, action, name, ver = m.groups()
+        try:
+            when = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+            if when.tzinfo is None:
+                when = when.replace(tzinfo=timezone.utc)
+        except Exception:
+            continue
+        if when < cutoff:
+            continue
+        if action in ("upgraded", "downgraded") and " -> " in ver:
+            frm, to = ver.split(" -> ", 1)
+        else:
+            frm, to = "", ver
+        rows.append({"name": name, "action": action, "from": frm.strip(), "to": to.strip(), "when": int(when.timestamp())})
+    rows.reverse()
+    return rows[:limit]
+
+
 def last_upgrade():
     try:
         with open("/var/log/pacman.log", errors="replace") as fh:
@@ -161,6 +200,7 @@ def main(argv=None):
         "apps": [x for x in r if not SYSTEM.match(x["name"])],
         "aur": aur(),
         "flatpak": flatpak(),
+        "recent": recent(),
         # --news arch,cachyos (which feeds to read; none with --news "")
         "news": news([s for s in news_arg.split(",") if s in FEEDS]),
         "checked": int(datetime.now(timezone.utc).timestamp()),

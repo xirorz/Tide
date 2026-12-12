@@ -59,15 +59,18 @@ MIN_RATE = 5.0               # discard bogus multi-day offline rates
 MAX_RATE = 120.0
 MAX_CHARGE_GAP_S = 120.0     # drop active charge if absent from sysfs > 2 min
 STALE_FREEZE_H = 0.4         # wait ~24 min before treating an unchanged reading as frozen
+STEP_TOLERANCE = 10          # allows coarse 5-10% steps and minor ADC bounce
+RECENT_DISCHARGE_S = 600.0   # 10 min window for recognizing an immediate plug-in voltage jump
 state = {}
 levels = {}
+level_ts = {}
 charges = {}
 rates = {}
 _NOTIFIERS = []
 
 
 def load_state():
-    global state, levels, charges, rates
+    global state, levels, level_ts, charges, rates
     try:
         with open(KEEP) as f:
             loaded = json.load(f)
@@ -77,13 +80,29 @@ def load_state():
         loaded = {"levels": {k: v for k, v in loaded.items() if isinstance(v, int)}}
     state = loaded
     levels = state["levels"]                      # last level on battery
+    level_ts = state.setdefault("level_ts", {})   # timestamp of last battery reading
     charges = state.setdefault("charges", {})     # charging now: start time, start level, reported then
     rates = state.setdefault("rates", {})         # learned percent per hour
+    dirty = False
     bad_rates = [k for k, v in rates.items()
                  if not isinstance(v, (int, float)) or not (MIN_RATE <= v <= MAX_RATE)]
     if bad_rates:
         for k in bad_rates:
             del rates[k]
+        dirty = True
+    for c in charges.values():
+        start = c.get("start")
+        if start is None:
+            continue
+        elapsed_h = max(0.0, (c.get("seen", c.get("t", 0)) - c.get("t", 0)) / 3600)
+        max_plausible = start + STEP_TOLERANCE + elapsed_h * MAX_RATE
+        if c.get("high", start) > max_plausible:
+            c["high"] = start
+            c["live"] = False
+            c["spiked"] = True
+            c["told"] = False
+            dirty = True
+    if dirty:
         keep()
 
 
@@ -144,11 +163,16 @@ def charging_level(dev, k, reported, full, now=None):
     c = charges.get(dev)
     if c is None:
         prev_lvl = levels.get(dev)
-        if reported < 100:
-            # Trust an actual non-100 plug-in reading (e.g. off-PC charging) over stale cached levels
-            start = reported
-        else:
+        prev_t = level_ts.get(dev, 0)
+        recent_discharge = prev_lvl is not None and (now - prev_t) <= RECENT_DISCHARGE_S
+        if recent_discharge and reported > prev_lvl + 5:
+            # Trust recent battery level over immediate plug-in voltage jump
+            start = prev_lvl
+        elif reported >= 95:
             start = prev_lvl if (prev_lvl is not None and prev_lvl < 95) else None
+        else:
+            # Preserve actual non-100 reading after long idle (e.g. off-PC charging)
+            start = reported
         c = charges[dev] = {
             "t": now,
             "seen": now,
@@ -156,6 +180,7 @@ def charging_level(dev, k, reported, full, now=None):
             "reported": reported,
             "high": start if start is not None else 0,
             "live": False,
+            "spiked": False,
             "told": False,
         }
         keep()
@@ -163,16 +188,27 @@ def charging_level(dev, k, reported, full, now=None):
     hours = max(0.0, (now - c["t"]) / 3600)
     start = c.get("start")
     high = c.get("high", start if start is not None else 0)
-    if reported < 100 and reported > high and (reported - high) <= max(15, 2 + hours * MAX_RATE):
+    max_believable = (start + STEP_TOLERANCE + hours * MAX_RATE) if start is not None else 100.0
+    believable = reported <= max_believable
+    dirty = False
+    if start is not None and not believable:
+        if not c.get("spiked") or c.get("live"):
+            c["spiked"] = True
+            c["live"] = False
+            dirty = True
+    elif not c.get("spiked") and reported < 100 and reported > high:
         high = reported
         c["high"] = high
         c["live"] = True
+        dirty = True
+    if dirty:
         keep()
+    spiked = bool(c.get("spiked"))
     live = bool(c.get("live"))
-    if full:
+    full_believable = full and (start is None or 100 <= max_believable)
+    if full_believable:
         pct, est = 100, False
-    elif reported == 100 and start is not None and high < 90:
-        # Headset jumped straight to 100% upon plug-in without climbing there: estimate from start
+    elif start is not None and (spiked or (reported == 100 and high < 90)):
         pct = min(99, int(start + hours * rates.get(dev, DEFAULT_RATE)))
         est = True
     elif reported == 100:
@@ -182,10 +218,10 @@ def charging_level(dev, k, reported, full, now=None):
     else:
         pct = min(99, int(start + hours * rates.get(dev, DEFAULT_RATE)))
         est = True
-    if not c["told"] and (full or pct >= 99 and est or pct >= 100):
+    if not c["told"] and (full_believable or (pct >= 99 and est) or pct >= 100):
         c["told"] = True
         keep()
-        notify(k, "Fully charged." if full or not est else "Should be fully charged by now.")
+        notify(k, "Fully charged." if full_believable or not est else "Should be fully charged by now.")
     return pct, est
 
 
@@ -238,7 +274,7 @@ def scan_once(now=None, seen_full=None):
         dev = raw_model + ("#" + serial if serial else "") if raw_model else name
         present_devs.add(dev)
         moved = False
-        for d in (levels, charges, rates):
+        for d in (levels, level_ts, charges, rates):
             if name in d and name != dev:
                 d.setdefault(dev, d[name]); del d[name]; moved = True
         if moved:
@@ -264,9 +300,11 @@ def scan_once(now=None, seen_full=None):
             seen_full.discard(dev)
             unplugged(dev, reported, now=now)
             pct, estimated = reported, False
-            if not full and levels.get(dev) != pct:
-                levels[dev] = pct
-                keep()
+            if not full:
+                level_ts[dev] = now
+                if levels.get(dev) != pct:
+                    levels[dev] = pct
+                    keep()
         out.append({"id": name, "kind": k, "model": model, "percent": pct,
                     "charging": charging or full and dev in charges, "full": pct >= 100 and (charging or full),
                     "estimated": estimated})

@@ -22,6 +22,11 @@ esac
 only_target=${TIDE_ONLY_TARGET:-}
 only_target=${only_target//[^A-Za-z0-9@._+\/-]/}
 while [[ "$only_target" == -* ]]; do only_target=${only_target#-}; done
+action=${TIDE_ACTION:-update}
+case $action in
+    update|uninstall) ;;
+    *) action=update ;;
+esac
 here=$(dirname "$(readlink -f "$0")")
 DIR="${XDG_RUNTIME_DIR:-$HOME/.cache}/tide-updates"
 mkdir -p "$DIR" && chmod 700 "$DIR"
@@ -48,15 +53,27 @@ A=$(printf '\e[38;2;%d;%d;%dm' 0x${hex:0:2} 0x${hex:2:2} 0x${hex:4:2})
 B=$'\e[1m' D=$'\e[38;2;154;154;160m' R=$'\e[0m'
 say() { printf '%s\n' "$*"; }
 heading() { printf '\n%s%s●%s %s%s%s  %s%s%s\n\n' "$A" "" "$R" "$B" "$1" "$R" "$D" "$2" "$R"; }
-printf '\e]2;Updates\a'
-clear
-printf '\n%sUpdates%s\n%sAnswer questions and type your password right here. The panel follows along.%s\n' "$B" "$R" "$D" "$R"
+if [ "$action" = uninstall ]; then
+    printf '\e]2;Uninstall\a'
+    clear
+    printf '\n%sUninstall%s\n%sConfirm removal and type your password right here. The panel follows along.%s\n' "$B" "$R" "$D" "$R"
+else
+    printf '\e]2;Updates\a'
+    clear
+    printf '\n%sUpdates%s\n%sAnswer questions and type your password right here. The panel follows along.%s\n' "$B" "$R" "$D" "$R"
+fi
 
 step() {  # step <name> <command>
     case $1 in
         pacman) heading "System packages" "pacman" ;;
-        aur) heading "AUR packages" "$(bash "$here/aur-helper.sh" "${TIDE_AUR_HELPER:-auto}")" ;;
-        flatpak) heading "Flatpak apps" "flatpak" ;;
+        aur)
+            if [ "$action" = uninstall ]; then heading "Uninstall AUR package" "pacman -Rns"
+            else heading "AUR packages" "$(bash "$here/aur-helper.sh" "${TIDE_AUR_HELPER:-auto}")"
+            fi ;;
+        flatpak)
+            if [ "$action" = uninstall ]; then heading "Uninstall Flatpak" "flatpak uninstall"
+            else heading "Flatpak apps" "flatpak"
+            fi ;;
     esac
     mark step "$1"
     script -qfea -c "$2" "$LOG"
@@ -92,7 +109,15 @@ run_flatpak_group() {
 }
 
 if [ "$mode" = dry ]; then
-    if [ "$only_group" = flatpak ]; then
+    if [ "$action" = uninstall ] && [ -n "$only_target" ]; then
+        if [ "$only_group" = flatpak ]; then
+            msg=":: flatpak uninstall $(sh_quote "$only_target")"
+            step flatpak "bash -c 'echo $(sh_quote "$msg"); sleep 2; echo \"Uninstall complete.\"'"
+        elif [ "$only_group" = aur ]; then
+            msg=":: sudo pacman -Rns $(sh_quote "$only_target")"
+            step aur "bash -c 'echo $(sh_quote "$msg"); sleep 2; echo \"(1/1) removing $only_target\"'"
+        fi
+    elif [ "$only_group" = flatpak ]; then
         msg=":: flatpak update -y${only_target:+ $(sh_quote "$only_target")}"
         step flatpak "bash -c 'echo $(sh_quote "$msg"); sleep 2; echo \"Updates complete.\"'"
     elif [ "$only_group" = aur ]; then
@@ -125,7 +150,17 @@ EOF
     fi
 else
     [ -z "$only_target" ] && [ -n "$held" ] && printf '%sHeld back (not updated): %s%s\n' "$D" "${held//,/, }" "$R"
-    if [ "$only_group" = flatpak ]; then
+    if [ "$action" = uninstall ] && [ -n "$only_target" ]; then
+        if [ "$only_group" = flatpak ]; then
+            step flatpak "flatpak uninstall $(sh_quote "$only_target")"
+            ok=$?
+        elif [ "$only_group" = aur ]; then
+            if [ "$snap" = 1 ]; then step aur "sudo pacman -Rns $(sh_quote "$only_target")"
+            else step aur "sudo env SNAP_PAC_SKIP=y pacman -Rns $(sh_quote "$only_target")"
+            fi
+            ok=$?
+        fi
+    elif [ "$only_group" = flatpak ]; then
         run_flatpak_group
         ok=$?
     elif [ "$only_group" = aur ]; then

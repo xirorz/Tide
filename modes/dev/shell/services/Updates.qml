@@ -14,6 +14,7 @@ Singleton {
 
     property var groups: ({ system: [], apps: [], aur: [], flatpak: [] })
     property var news: ({ ok: false, posts: [] })
+    property var recent: []
     property real checkedAt: 0
     property bool checking: false
 
@@ -65,6 +66,7 @@ Singleton {
         const s = Math.max(0, Date.now() / 1000 - t);
         if (s < 60) return "just now";
         if (s < 3600) return Math.floor(s / 60) + " min ago";
+        if (s >= 86400) return Math.floor(s / 86400) + " d ago";
         return Math.floor(s / 3600) + " h ago";
     }
 
@@ -83,6 +85,7 @@ Singleton {
                 try { d = JSON.parse(text); } catch (e) { return; }
                 root.groups = { system: d.system, apps: d.apps, aur: d.aur, flatpak: d.flatpak };
                 if (d.news.ok) root.news = d.news;
+                root.recent = Array.isArray(d.recent) ? d.recent : [];
                 root.checkedAt = d.checked;
             }
         }
@@ -105,8 +108,10 @@ Singleton {
     property bool needsRestart: false      // kernel, drivers or firmware were updated
     property string step: ""               // pacman | aur | flatpak
     property string onlyGroup: ""          // "" | flatpak | aur
-    property string onlyTarget: ""         // single ref/pkg when installing one item
+    property string onlyTarget: ""         // single ref/pkg when installing or uninstalling one item
     property string targetLabel: ""        // display label for single item
+    property string runAction: "update"    // update | uninstall
+    property string onlyKey: ""            // updatesHeld key to clear after uninstall
     property string stage: ""              // the design's phase line
     property int pct: 0
     property string current: ""
@@ -130,6 +135,8 @@ Singleton {
         const og = opts && opts.group ? opts.group : "";
         const ot = opts && opts.target ? opts.target : "";
         const tl = opts && opts.label ? opts.label : "";
+        const act = opts && opts.action === "uninstall" ? "uninstall" : "update";
+        const okKey = opts && opts.key ? opts.key : "";
         const names = [];
         let restart = false;
         if (ot) {
@@ -148,6 +155,8 @@ Singleton {
         onlyGroup = og;
         onlyTarget = ot;
         targetLabel = tl;
+        runAction = act;
+        onlyKey = okKey;
         plannedNames = names;
         planned = names.length;
         needsRestart = restart;
@@ -163,7 +172,8 @@ Singleton {
             "TIDE_HELD=" + (ot ? "" : held.join(",")),
             "TIDE_ONLY_GROUP=" + og,
             "TIDE_ONLY_TARGET=" + ot,
-            termTool, "Updates",
+            "TIDE_ACTION=" + act,
+            termTool, act === "uninstall" ? "Uninstall" : "Updates",
             "bash", Quickshell.shellDir + "/scripts/update-run.sh",
             dryRun ? "dry" : "real",
             includeAur ? "1" : "0",
@@ -192,9 +202,24 @@ Singleton {
             launchRun({ group: "aur", target: tgt, label: row.name || row.id });
         }
     }
+    function uninstallOne(groupKey, row) {
+        if (!row) return;
+        if (groupKey === "flatpak") {
+            const tgt = row.ref || row.id || "";
+            if (!tgt) return;
+            launchRun({ group: "flatpak", target: tgt, label: row.name || row.id, key: key(row), action: "uninstall" });
+        } else if (groupKey === "aur") {
+            const tgt = row.name || row.id || "";
+            if (!tgt) return;
+            launchRun({ group: "aur", target: tgt, label: row.name || row.id, key: key(row), action: "uninstall" });
+        }
+    }
     function resetRun() {
         step = "";
-        if (onlyGroup === "flatpak") {
+        if (runAction === "uninstall") {
+            stage = "Uninstalling " + (targetLabel || onlyTarget);
+            current = onlyGroup === "flatpak" ? "Preparing Flatpak…" : "Preparing pacman…";
+        } else if (onlyGroup === "flatpak") {
             stage = onlyTarget ? ("Updating " + (targetLabel || onlyTarget)) : "Updating Flatpak apps";
             current = "Preparing Flatpak…";
         } else if (onlyGroup === "aur") {
@@ -212,6 +237,8 @@ Singleton {
         onlyGroup = "";
         onlyTarget = "";
         targetLabel = "";
+        runAction = "update";
+        onlyKey = "";
         phase = "list";
         check();
     }
@@ -266,14 +293,26 @@ Singleton {
             if (m[1] === "step") {
                 step = a[0];
                 if (step === "aur") {
-                    stage = onlyTarget ? ("Updating " + (targetLabel || onlyTarget)) : "Updating AUR packages";
-                    pct = Math.max(pct, onlyGroup ? 25 : 85);
-                    current = onlyTarget ? ("Building " + (targetLabel || onlyTarget)) : ("Building with " + (helperInfo.use || "the AUR helper"));
+                    if (runAction === "uninstall") {
+                        stage = "Uninstalling " + (targetLabel || onlyTarget);
+                        pct = Math.max(pct, 25);
+                        current = "Removing " + (targetLabel || onlyTarget);
+                    } else {
+                        stage = onlyTarget ? ("Updating " + (targetLabel || onlyTarget)) : "Updating AUR packages";
+                        pct = Math.max(pct, onlyGroup ? 25 : 85);
+                        current = onlyTarget ? ("Building " + (targetLabel || onlyTarget)) : ("Building with " + (helperInfo.use || "the AUR helper"));
+                    }
                 }
                 if (step === "flatpak") {
-                    stage = onlyTarget ? ("Updating " + (targetLabel || onlyTarget)) : "Updating Flatpak apps";
-                    pct = Math.max(pct, onlyGroup ? 25 : 93);
-                    current = onlyTarget ? ("Updating " + (targetLabel || onlyTarget)) : "flatpak update";
+                    if (runAction === "uninstall") {
+                        stage = "Uninstalling " + (targetLabel || onlyTarget);
+                        pct = Math.max(pct, 25);
+                        current = "Removing " + (targetLabel || onlyTarget);
+                    } else {
+                        stage = onlyTarget ? ("Updating " + (targetLabel || onlyTarget)) : "Updating Flatpak apps";
+                        pct = Math.max(pct, onlyGroup ? 25 : 93);
+                        current = onlyTarget ? ("Updating " + (targetLabel || onlyTarget)) : "flatpak update";
+                    }
                 }
             } else if (m[1] === "rc") {
                 const c = Object.assign({}, codes);
@@ -285,7 +324,11 @@ Singleton {
                 pct = 100;
                 tail.running = false;
                 phase = "done";
-                if (!failed) doneN = planned;
+                if (!failed) {
+                    doneN = planned;
+                    if (runAction === "uninstall" && onlyKey !== "" && held.indexOf(onlyKey) >= 0)
+                        Theme.set("updatesHeld", held.filter(x => x !== onlyKey));
+                }
                 root.check();
             }
             return;
@@ -296,12 +339,12 @@ Singleton {
         else if (/^:: Starting full system upgrade/.test(l)) pct = Math.max(pct, 8);
         else if (/^:: Retrieving packages/.test(l)) { stage = "Downloading"; pct = Math.max(pct, 15); current = "Downloading " + root.mb(root.totalMb); }
         else if (/checking keys|checking package integrity/.test(l)) { stage = "Installing"; pct = Math.max(pct, 35); }
-        else if ((k = l.match(/^\((\s*\d+)\/(\d+)\) (upgrading|installing|reinstalling|downgrading) (\S+)/))) {
+        else if ((k = l.match(/^\((\s*\d+)\/(\d+)\) (upgrading|installing|reinstalling|downgrading|removing) (\S+)/))) {
             const n = parseInt(k[1]), of = parseInt(k[2]);
-            stage = "Installing";
+            stage = k[3] === "removing" ? "Removing" : "Installing";
             installN = of;
             doneN = Math.min(planned, n);
-            current = "Updated " + n + " of " + of + " · " + k[4];
+            current = (k[3] === "removing" ? "Removed " : "Updated ") + n + " of " + of + " · " + k[4];
             pct = Math.max(pct, 40 + Math.round(35 * n / of));
         }
         else if (/^:: Running post-transaction hooks/.test(l)) { stage = "Running post-install steps"; pct = Math.max(pct, 78); current = "Post-install hooks"; }

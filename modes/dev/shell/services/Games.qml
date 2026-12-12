@@ -3,6 +3,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import Quickshell.Hyprland
+import ".."
 
 // The game launcher (Mod+G, games/GameLauncher.qml). The library comes from
 // scripts/games.py: Steam's local files (installed games, playtime, art) and the
@@ -16,7 +17,53 @@ import Quickshell.Hyprland
 Singleton {
     id: root
     property bool open: false
-    function toggle() { open = !open; if (open) refresh(); }
+    property string targetMonitor: ""
+    function toggle() {
+        if (open) { open = false; return; }
+        if (Quickshell.screens.length < 2) {
+            targetMonitor = Theme.monitor || (Quickshell.screens.length > 0 ? Quickshell.screens[0].name : "");
+            open = true;
+            refresh();
+            return;
+        }
+        if (!cursorMonProc.running) cursorMonProc.running = true;
+    }
+    Process {
+        id: cursorMonProc
+        command: [
+            "python3", "-I", "-c",
+            "import json, subprocess\n" +
+            "px, py = [int(float(v.strip())) for v in subprocess.check_output(['hyprctl', 'cursorpos'], text=True).split(',')]\n" +
+            "mons = json.loads(subprocess.check_output(['hyprctl', 'monitors', '-j'], text=True))\n" +
+            "for m in mons:\n" +
+            "    if m.get('disabled'): continue\n" +
+            "    sc = float(m.get('scale') or 1) or 1.0\n" +
+            "    w, h = float(m.get('width', 0)) / sc, float(m.get('height', 0)) / sc\n" +
+            "    if int(m.get('transform', 0)) in (1, 3, 5, 7): w, h = h, w\n" +
+            "    mx, my = float(m.get('x', 0)), float(m.get('y', 0))\n" +
+            "    if mx <= px < mx + w and my <= py < my + h:\n" +
+            "        print(m.get('name', '')); raise SystemExit(0)\n" +
+            "for m in mons:\n" +
+            "    if not m.get('disabled') and m.get('focused') and m.get('name'):\n" +
+            "        print(m['name']); raise SystemExit(0)\n"
+        ]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                const pick = text.trim();
+                const fallback = Theme.monitor || (Quickshell.screens.length > 0 ? Quickshell.screens[0].name : "");
+                root.targetMonitor = pick || fallback;
+                root.open = true;
+                root.refresh();
+            }
+        }
+        onExited: (code, status) => {
+            if (code !== 0 && !root.open) {
+                root.targetMonitor = Theme.monitor || (Quickshell.screens.length > 0 ? Quickshell.screens[0].name : "");
+                root.open = true;
+                root.refresh();
+            }
+        }
+    }
     onOpenChanged: if (!open) { picking = false; }
 
     property var raw: []
@@ -28,8 +75,17 @@ Singleton {
     // Steam apps that aren't games (Blender, Lossless Scaling…) stay out unless shown
     property bool showApps: false
     readonly property int appCount: raw.filter(g => g.kind && g.kind !== "game").length
-    readonly property var games: raw.filter(g => showApps || !g.kind || g.kind === "game").map(g => g.platform === "steam" || g.platform === "lutris" || !played[g.id] ? g
-        : Object.assign({}, g, { lastPlayed: played[g.id].last || 0, playtime: Math.round(played[g.id].minutes || 0) }))
+    readonly property var games: raw.filter(g => showApps || !g.kind || g.kind === "game").map(g => {
+        if (g.platform === "steam") return g;
+        const rec = played[g.id];
+        if (!rec) return g;
+        const mins = rec.minutes || 0;
+        const last = rec.last || 0;
+        return Object.assign({}, g, {
+            lastPlayed: g.platform === "lutris" ? Math.max(g.lastPlayed || 0, last) : last,
+            playtime: g.platform === "lutris" ? Math.max(g.playtime || 0, mins) : mins
+        });
+    })
     function refresh() { if (!lister.running) { loading = true; lister.running = true; } }
     Process {
         id: lister
@@ -39,6 +95,8 @@ Singleton {
                 try {
                     const d = JSON.parse(text);
                     root.raw = d.games; root.steamRunning = d.steamRunning; root.steamNote = d.steamNote || ""; root.lutrisFound = !!d.lutrisFound;
+                    if (d.mangoFound !== undefined) root.mangoFound = !!d.mangoFound;
+                    if (d.gamescopeFound !== undefined) root.gamescopeFound = !!d.gamescopeFound;
                     root.platformInfo = Object.assign({ steam: { name: "Steam", short: "STEAM" } }, d.platforms || {});
                 } catch (e) {}
                 root.loading = false;
@@ -49,9 +107,102 @@ Singleton {
     // ---- what Tide remembers ----
     property var favs: []
     property bool pauseAi: true
-    property var played: ({})                // emulator games: id -> { last, minutes }
-    property var emuRun: null                // { id, pid, start } while an emulator game runs
+    property var played: ({})                // non-Steam games: id -> { last, minutes }
+    property var activeRuns: ({})            // id -> { id, pid, start, lastTick, lastSave }
+    property var emuRun: null                // primary active non-Steam run (for compatibility)
+    // ---- Steam-style minimal FPS counter (MangoHud fps_only, live inotify reload) ----
+    property bool mangoFound: false
+    Process {
+        id: mangoCheck
+        running: true
+        command: ["sh", "-c", "test -f /usr/share/vulkan/implicit_layer.d/MangoHud.x86_64.json || command -v mangohud >/dev/null 2>&1"]
+        onExited: code => root.mangoFound = code === 0
+    }
+    readonly property string fpsConfigFile: Quickshell.env("HOME") + "/.config/MangoHud/MangoHud.conf"
+    property string fpsPosition: "off"
+    property string fpsLastPosition: "top-left"
+    property bool fpsContrast: false
+    property string fpsSize: "medium"
+    readonly property bool fpsEnabled: fpsPosition !== "off"
+    readonly property var fpsPositions: ["off", "top-left", "top-right", "bottom-left", "bottom-right"]
+    readonly property var fpsCycleOrder: ["off", "top-left", "top-right", "bottom-right", "bottom-left"]
+    readonly property var fpsSizes: ["small", "medium", "large"]
+    // ---- Gamescope session wrapping (PC, emulator, and Lutris launches) ----
+    property bool gamescopeFound: false
+    Process {
+        id: gsCheck
+        running: true
+        command: ["sh", "-c", "command -v gamescope >/dev/null 2>&1"]
+        onExited: code => root.gamescopeFound = code === 0
+    }
+    property bool gamescopeEnabled: true
+    property bool gamescopeFullscreen: true
+    property bool gamescopeHdr: false
+    property bool gamescopeVrr: true
+    property bool sidebarHidden: false
+    property var overrides: ({})
+    function gameOverride(id) { return (id && overrides[id]) || ({}); }
+    function cycleGameOverride(id, key) {
+        if (!id || (key !== "gamescope" && key !== "hdr")) return;
+        const cur = gameOverride(id)[key] || "auto";
+        const next = cur === "auto" ? "on" : cur === "on" ? "off" : "auto";
+        const copy = Object.assign({}, overrides);
+        const entry = Object.assign({}, copy[id] || ({}));
+        if (next === "auto") delete entry[key];
+        else entry[key] = next;
+        if (Object.keys(entry).length === 0) delete copy[id];
+        else copy[id] = entry;
+        overrides = copy;
+        saveState();
+    }
+    function effectiveGamescope(g) {
+        if (!g || g.platform === "steam" || !gamescopeFound) return false;
+        const ov = gameOverride(g.id).gamescope;
+        return ov === "on" ? true : ov === "off" ? false : gamescopeEnabled;
+    }
+    function effectiveHdr(g) {
+        if (!g) return gamescopeHdr;
+        const ov = gameOverride(g.id).hdr;
+        return ov === "on" ? true : ov === "off" ? false : gamescopeHdr;
+    }
+    readonly property var controllerIdleOptions: [0, 5, 10, 15, 30]
+    property int controllerIdleMinutes: 10
+    property bool stateLoaded: false
+    property int _idleRunningMinutes: 0
+    property bool _idleRestartPending: false
+    function syncControllerIdle() {
+        controllerIdleRestart.stop();
+        if (!stateLoaded) return;
+        if (controllerIdleMinutes <= 0) {
+            _idleRestartPending = false;
+            if (controllerIdleProc.running) controllerIdleProc.running = false;
+            _idleRunningMinutes = 0;
+            return;
+        }
+        if (controllerIdleProc.running) {
+            if (_idleRunningMinutes === controllerIdleMinutes) return;
+            _idleRestartPending = true;
+            controllerIdleProc.running = false;
+            return;
+        }
+        _idleRestartPending = false;
+        _idleRunningMinutes = controllerIdleMinutes;
+        controllerIdleProc.command = ["python3", "-I", Quickshell.shellDir + "/scripts/controller-idle.py", String(controllerIdleMinutes)];
+        controllerIdleProc.running = true;
+    }
+    function setControllerIdleMinutes(m) {
+        if (controllerIdleOptions.indexOf(m) < 0 || controllerIdleMinutes === m) return;
+        controllerIdleMinutes = m;
+        saveState();
+        syncControllerIdle();
+    }
     readonly property string stateFile: Quickshell.env("HOME") + "/.local/state/tide/games.json"
+    function syncPrimaryRun(runs) {
+        const keys = Object.keys(runs || {});
+        if (!keys.length) return null;
+        const r = runs[keys[0]];
+        return { id: r.id, pid: r.pid, start: r.start };
+    }
     FileView {
         id: sf
         path: root.stateFile
@@ -59,14 +210,92 @@ Singleton {
         onLoaded: {
             try {
                 const d = JSON.parse(text());
-                root.favs = d.favs || []; root.pauseAi = d.pauseAi !== false; root.played = d.played || {}; root.emuRun = d.emuRun || null;
+                const now = Date.now();
+                root.favs = d.favs || []; root.pauseAi = d.pauseAi !== false; root.played = d.played || {};
+                let runs = {};
+                if (d.activeRuns && typeof d.activeRuns === "object") {
+                    for (const [k, r] of Object.entries(d.activeRuns)) {
+                        if (r && r.pid > 0) runs[k] = { id: r.id || k, pid: r.pid, start: r.start || now, lastTick: now, lastSave: now };
+                    }
+                } else if (d.emuRun && d.emuRun.id && d.emuRun.pid > 0) {
+                    const r = d.emuRun;
+                    runs[r.id] = { id: r.id, pid: r.pid, start: r.start || now, lastTick: now, lastSave: now };
+                }
+                root.activeRuns = runs;
+                root.emuRun = root.syncPrimaryRun(runs);
                 root.showApps = d.showApps === true;
                 root.artAdult = d.artAdult === true;
                 root.lutris = d.lutris !== false;
+                root.fpsPosition = root.fpsPositions.indexOf(d.fpsPosition) >= 0 ? d.fpsPosition : "off";
+                root.fpsLastPosition = root.fpsPositions.indexOf(d.fpsLastPosition) > 0 ? d.fpsLastPosition : "top-left";
+                root.fpsContrast = d.fpsContrast === true;
+                root.fpsSize = root.fpsSizes.indexOf(d.fpsSize) >= 0 ? d.fpsSize : "medium";
+                root.gamescopeEnabled = d.gamescopeEnabled !== false;
+                root.gamescopeFullscreen = d.gamescopeFullscreen !== false;
+                root.gamescopeHdr = d.gamescopeHdr === true;
+                root.gamescopeVrr = d.gamescopeVrr !== false;
+                root.sidebarHidden = d.sidebarHidden === true;
+                root.overrides = (d.overrides && typeof d.overrides === "object") ? d.overrides : ({});
+                root.controllerIdleMinutes = root.controllerIdleOptions.indexOf(d.controllerIdleMinutes) >= 0 ? d.controllerIdleMinutes : 10;
+                root.syncFpsConfig();
             } catch (e) {}
+            root.stateLoaded = true;
+            root.syncControllerIdle();
+        }
+        onLoadFailed: {
+            root.stateLoaded = true;
+            root.syncControllerIdle();
         }
     }
-    function saveState() { sf.setText(JSON.stringify({ favs: favs, pauseAi: pauseAi, played: played, emuRun: emuRun, showApps: showApps, lutris: lutris, artAdult: artAdult }, null, 2)); }
+    function saveState() {
+        sf.setText(JSON.stringify({
+            favs: favs, pauseAi: pauseAi, played: played, emuRun: emuRun, activeRuns: activeRuns,
+            showApps: showApps, lutris: lutris, artAdult: artAdult,
+            fpsPosition: fpsPosition, fpsLastPosition: fpsLastPosition, fpsContrast: fpsContrast, fpsSize: fpsSize,
+            gamescopeEnabled: gamescopeEnabled, gamescopeFullscreen: gamescopeFullscreen,
+            gamescopeHdr: gamescopeHdr, gamescopeVrr: gamescopeVrr, sidebarHidden: sidebarHidden,
+            overrides: overrides,
+            controllerIdleMinutes: controllerIdleMinutes
+        }, null, 2));
+    }
+    Process {
+        id: fpsWriter
+        property bool pending: false
+        onExited: {
+            if (pending) { pending = false; root.syncFpsConfig(); }
+        }
+    }
+    function syncFpsConfig() {
+        if (fpsWriter.running) { fpsWriter.pending = true; return; }
+        fpsWriter.command = ["python3", "-I", Quickshell.shellDir + "/scripts/games.py", "fps-config",
+            JSON.stringify({ position: fpsPosition, contrast: fpsContrast, size: fpsSize })];
+        fpsWriter.running = true;
+    }
+    function setFpsPosition(pos) {
+        if (fpsPositions.indexOf(pos) < 0) return;
+        if (pos !== "off") fpsLastPosition = pos;
+        fpsPosition = pos;
+        saveState(); syncFpsConfig();
+    }
+    function toggleFps() { setFpsPosition(fpsEnabled ? "off" : (fpsLastPosition || "top-left")); }
+    function setFpsContrast(on) { fpsContrast = !!on; saveState(); syncFpsConfig(); }
+    function setFpsSize(sz) { if (fpsSizes.indexOf(sz) < 0) return; fpsSize = sz; saveState(); syncFpsConfig(); }
+    function cycleFpsPosition() {
+        const i = fpsCycleOrder.indexOf(fpsPosition);
+        setFpsPosition(fpsCycleOrder[(i >= 0 ? i + 1 : 1) % fpsCycleOrder.length]);
+    }
+    function setGamescopeEnabled(on) { gamescopeEnabled = !!on; saveState(); }
+    function setGamescopeFullscreen(on) { gamescopeFullscreen = !!on; saveState(); }
+    function setGamescopeHdr(on) { gamescopeHdr = !!on; saveState(); }
+    function setGamescopeVrr(on) { gamescopeVrr = !!on; saveState(); }
+    function setSidebarHidden(on) { sidebarHidden = !!on; saveState(); }
+    function openInSteam(g) {
+        if (!g || g.platform !== "steam") return;
+        const id = String(g.appid || "");
+        if (!/^\d+$/.test(id)) return;
+        open = false;
+        Quickshell.execDetached(["steam", "steam://nav/games/details/" + id]);
+    }
     // Lutris's games (read from its own library); Settings → Games can turn them off
     property bool lutris: true
     property bool lutrisFound: false
@@ -134,74 +363,262 @@ Singleton {
 
     // ---- running games ----
     property var runningIds: []              // Steam appids
-    function isRunning(g) { return !!g && (g.platform === "steam" ? runningIds.indexOf(g.appid) >= 0 : !!emuRun && emuRun.id === g.id); }
-    Process {
-        id: runCheck
-        command: ["python3", "-I", Quickshell.shellDir + "/scripts/games.py", "running"]
-        stdout: StdioCollector { onStreamFinished: { try { root.runningIds = JSON.parse(text); } catch (e) {} root.stepCheck(); } }
+    function isRunning(g) { return !!g && (g.platform === "steam" ? runningIds.indexOf(g.appid) >= 0 : !!(activeRuns[g.id] || (emuRun && emuRun.id === g.id))); }
+    function sessionMinutes(g) {
+        if (!g || g.platform === "steam") return 0;
+        const r = activeRuns[g.id];
+        return r ? Math.max(0, (Date.now() - (r.start || Date.now())) / 60000) : 0;
     }
-    // an emulator game: still going? (its pid)
-    Process {
-        id: emuAlive
-        onExited: code => {
-            if (code === 0 || !root.emuRun) return;
-            // it ended: add the time
-            const r = root.emuRun, p = Object.assign({}, root.played);
-            p[r.id] = { last: Math.floor(r.start / 1000), minutes: ((p[r.id] || {}).minutes || 0) + (Date.now() - r.start) / 60000 };
-            root.played = p; root.emuRun = null; root.saveState();
+    function startRun(gid, pid) {
+        if (!gid || !pid) return;
+        const now = Date.now();
+        const runs = Object.assign({}, root.activeRuns);
+        const existing = runs[gid];
+        runs[gid] = { id: gid, pid: pid, start: existing ? existing.start : now, lastTick: now, lastSave: now };
+        const p = Object.assign({}, root.played);
+        p[gid] = { last: Math.floor(now / 1000), minutes: (p[gid] || {}).minutes || 0 };
+        root.played = p;
+        root.activeRuns = runs;
+        root.emuRun = root.syncPrimaryRun(runs);
+        root.saveState();
+    }
+    function applyActivePoll(d) {
+        const now = Date.now();
+        const nextSteam = Array.isArray(d.steam) ? d.steam : [];
+        if (root.runningIds.some(id => nextSteam.indexOf(id) < 0)) steamRefreshSoon.restart();
+        root.runningIds = nextSteam;
+
+        const tracked = (d.tracked && typeof d.tracked === "object") ? d.tracked : {};
+        const detected = (d.detected && typeof d.detected === "object") ? d.detected : {};
+        const runs = Object.assign({}, root.activeRuns);
+        const p = Object.assign({}, root.played);
+        let dirty = false, playedDirty = false;
+
+        for (const [gid, r] of Object.entries(runs)) {
+            const detPid = detected[gid] > 0 ? detected[gid] : 0;
+            if (tracked[gid] === true || detPid > 0) {
+                const dt = Math.max(0, Math.min(now - (r.lastTick || now), 60000));
+                if (dt > 0) {
+                    const prev = p[gid] || { last: Math.floor((r.start || now) / 1000), minutes: 0 };
+                    p[gid] = { last: Math.floor(now / 1000), minutes: (prev.minutes || 0) + dt / 60000 };
+                    playedDirty = true;
+                }
+                const lastSave = (now - (r.lastSave || 0) >= 60000) ? (dirty = true, now) : (r.lastSave || now);
+                runs[gid] = { id: gid, pid: tracked[gid] === true ? r.pid : (detPid || r.pid), start: r.start || now, lastTick: now, lastSave: lastSave };
+            } else {
+                const dt = Math.max(0, Math.min(now - (r.lastTick || now), 15000));
+                const prev = p[gid] || { last: Math.floor((r.start || now) / 1000), minutes: 0 };
+                p[gid] = { last: Math.floor(now / 1000), minutes: (prev.minutes || 0) + dt / 60000 };
+                delete runs[gid];
+                if (root.launching && root.launching.id === gid && !root.gameUp) root.launchError = root.launching.title + " exited before opening a window.";
+                playedDirty = true;
+                dirty = true;
+            }
         }
+        for (const [gid, pid] of Object.entries(detected)) {
+            if (!runs[gid] && pid > 0) {
+                runs[gid] = { id: gid, pid: pid, start: now, lastTick: now, lastSave: now };
+                const prev = p[gid] || { last: 0, minutes: 0 };
+                p[gid] = { last: Math.floor(now / 1000), minutes: prev.minutes || 0 };
+                playedDirty = true;
+                dirty = true;
+            }
+        }
+        if (playedDirty) root.played = p;
+        root.activeRuns = runs;
+        root.emuRun = root.syncPrimaryRun(runs);
+        if (dirty) root.saveState();
+    }
+    function pollActive() {
+        if (activeCheck.running) return;
+        const payload = {};
+        for (const [gid, r] of Object.entries(root.activeRuns)) payload[gid] = { pid: r.pid };
+        activeCheck.command = ["python3", "-I", Quickshell.shellDir + "/scripts/games.py", "active", JSON.stringify(payload)];
+        activeCheck.running = true;
+    }
+    Process {
+        id: activeCheck
+        stdout: StdioCollector {
+            onStreamFinished: {
+                try { root.applyActivePoll(JSON.parse(text)); } catch (e) {}
+                root.stepCheck();
+            }
+        }
+    }
+    Timer { id: steamRefreshSoon; interval: 2500; onTriggered: root.refresh() }
+    readonly property bool fastPoll: root.open || root.launching !== null || Object.keys(root.activeRuns).length > 0
+    Timer {
+        id: activeFastTimer
+        interval: root.launching !== null && root.launching.platform === "steam" && root.step < 2 ? 500 : 2000
+        repeat: true; triggeredOnStart: true
+        running: root.fastPoll
+        onTriggered: root.pollActive()
     }
     Timer {
-        interval: 2000; repeat: true; triggeredOnStart: true
-        running: root.open || root.launching !== null || root.emuRun !== null
-        onTriggered: {
-            if (!runCheck.running) runCheck.running = true;
-            if (root.emuRun && !emuAlive.running) { emuAlive.command = ["kill", "-0", String(root.emuRun.pid)]; emuAlive.running = true; }
-        }
+        id: activeBgTimer
+        interval: 10000; repeat: true; triggeredOnStart: true
+        running: !root.fastPoll
+        onTriggered: root.pollActive()
     }
 
     // ---- launching ----
     property var launching: null
-    property int step: -1                    // 0 starting (Steam / the emulator), 1 getting ready, 2 launching
+    property bool launchWithGamescope: false
+    property string lastGamescopeAddr: ""
+    property int step: -1                    // 0 starting (Steam / Gamescope / emulator), 1 getting ready, 2 launching
     property real stepAt: 0
     property bool gameUp: false              // the game's window is showing
     property string launchError: ""
     function emulatorOf(g) { return emulators.find(e => e.id === g.emulator) || null; }
-    function launch(g) {
+    function launch(g, noGamescope) {
         if (!g) return;
         if (g.installed === false) { if (!downloading(g)) askInstall(g); return; }
         if (isRunning(g)) { resume(g); return; }
+        const useGs = !noGamescope && effectiveGamescope(g);
+        const useHdr = effectiveHdr(g);
+        launchWithGamescope = useGs;
+        lastGamescopeAddr = "";
+        launchDismissTimer.stop();
+        gamescopeFsRecheck.stop();
+        gamescopeFsTries = 0;
+        if (targetMonitor && /^[A-Za-z0-9._-]+$/.test(targetMonitor)) {
+            Quickshell.execDetached(["hyprctl", "dispatch", "focusmonitor", targetMonitor]);
+        }
         launching = g; launchError = ""; stepAt = Date.now(); gameUp = false;
         if (g.platform === "steam") {
             step = steamRunning ? 1 : 0;
-            Quickshell.execDetached(["steam", "-silent", "steam://rungameid/" + g.appid]);
+            Quickshell.execDetached(mangoFound
+                ? ["env", "MANGOHUD=1", "MANGOHUD_CONFIGFILE=" + fpsConfigFile, "steam", "-silent", "steam://rungameid/" + g.appid]
+                : ["steam", "-silent", "steam://rungameid/" + g.appid]);
+            if (step === 0 && !stepperSteam.running) stepperSteam.running = true;
             return;
         }
         const q = s => "'" + s.replace(/'/g, "'\\''") + "'";
+        const gsSpec = { enabled: useGs, fullscreen: gamescopeFullscreen, hdr: useHdr, vrr: gamescopeVrr, exposeWayland: false };
+        const mhSpec = { enabled: mangoFound, configFile: fpsConfigFile };
         if (g.command) {
+            const spec = { platform: g.platform, command: g.command, cwd: g.cwd || "", monitor: targetMonitor, gamescope: gsSpec, mango: mhSpec };
             step = 0;
-            emuStart.command = ["sh", "-c", "setsid sh -c " + q("exec " + g.command.map(q).join(" ")) + " >/dev/null 2>&1 & echo $!"];
+            emuStart.pendingId = g.id;
+            emuStart.command = ["sh", "-c", "setsid python3 -I " + q(Quickshell.shellDir + "/scripts/games.py") + " run " + q(JSON.stringify(spec)) + " </dev/null >/dev/null 2>&1 & echo $!"];
             emuStart.running = true;
             return;
         }
         const e = emulatorOf(g);
         if (!e || !e.program) { launchError = "Set up " + (g.emuName || "the emulator") + " first (Emulator settings)."; step = 0; return; }
         step = 0;
-        // {rom} becomes the game's path, quoted; the program can be a command ("flatpak run …")
-        const args = (e.args || "{rom}").replace(/\{rom\}/g, q(g.path));
-        const prog = e.program.startsWith("flatpak run ") ? e.program : q(e.program.replace(/^~/, Quickshell.env("HOME")));
-        emuStart.command = ["sh", "-c", "setsid sh -c " + q("exec " + prog + " " + args) + " >/dev/null 2>&1 & echo $!"];
+        const spec = { platform: g.platform, program: e.program, args: e.args || "{rom}", rom: g.path, monitor: targetMonitor, gamescope: gsSpec, mango: mhSpec };
+        emuStart.pendingId = g.id;
+        emuStart.command = ["sh", "-c", "setsid python3 -I " + q(Quickshell.shellDir + "/scripts/games.py") + " run " + q(JSON.stringify(spec)) + " </dev/null >/dev/null 2>&1 & echo $!"];
         emuStart.running = true;
     }
     Process {
         id: emuStart
+        property string pendingId: ""
         stdout: StdioCollector {
             onStreamFinished: {
                 const pid = parseInt(text.trim());
-                if (!pid || !root.launching) return;
-                root.emuRun = { id: root.launching.id, pid: pid, start: Date.now() };
-                root.saveState();
+                const gid = emuStart.pendingId;
+                emuStart.pendingId = "";
+                if (!pid || !gid) return;
+                root.startRun(gid, pid);
+                if (root.launching && root.launching.id === gid && root.step === 0) {
+                    root.step = 1;
+                    root.stepAt = Date.now();
+                    root.checkLaunchWindow();
+                }
             }
+        }
+    }
+    function syncGamescopeWindow(addr, currentFs) {
+        if (!addr || addr === "no") return;
+        const norm = addr.startsWith("0x") ? addr : ("0x" + addr);
+        if (!/^0x[0-9a-fA-F]+$/.test(norm)) return;
+        lastGamescopeAddr = norm;
+        if (gamescopeFullscreen) {
+            if (currentFs !== 2) {
+                Quickshell.execDetached([
+                    "hyprctl", "--batch",
+                    "dispatch hl.dsp.focus({ window = \"address:" + norm + "\" }) ; " +
+                    "dispatch hl.dsp.window.fullscreen_state({ action = \"set\", internal = 2, client = 2, window = \"address:" + norm + "\" })"
+                ]);
+            }
+        } else if (currentFs !== 0) {
+            Quickshell.execDetached([
+                "hyprctl", "dispatch",
+                "hl.dsp.window.fullscreen_state({ action = \"set\", internal = 0, client = 0, window = \"address:" + norm + "\" })"
+            ]);
+        }
+    }
+    property int gamescopeFsTries: 0
+    Process {
+        id: gamescopeFsProbe
+        command: ["hyprctl", "clients", "-j"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                if (!root.lastGamescopeAddr) return;
+                let win = null;
+                try {
+                    const cs = JSON.parse(text);
+                    win = cs.find(c => c.address === root.lastGamescopeAddr) || cs.find(c => c.class === "gamescope");
+                } catch (e) {}
+                if (!win) return;
+                root.lastGamescopeAddr = win.address;
+                const wantFs = root.gamescopeFullscreen ? 2 : 0;
+                if (win.fullscreen !== wantFs || win.fullscreenClient !== wantFs) {
+                    root.syncGamescopeWindow(win.address, win.fullscreen);
+                }
+                if (root.gamescopeFsTries < 3) {
+                    root.gamescopeFsTries++;
+                    gamescopeFsRecheck.interval = root.gamescopeFsTries === 1 ? 500 : 1200;
+                    gamescopeFsRecheck.restart();
+                }
+            }
+        }
+    }
+    Timer {
+        id: gamescopeFsRecheck
+        interval: 250
+        onTriggered: { if (root.lastGamescopeAddr && !gamescopeFsProbe.running) gamescopeFsProbe.running = true; }
+    }
+    Timer {
+        id: launchDismissTimer
+        interval: 180
+        onTriggered: root.finishLaunch()
+    }
+    Timer {
+        id: launchTimer
+        interval: 250; repeat: true
+        running: root.launching !== null && !root.launchError && !root.gameUp
+        onTriggered: root.stepCheck()
+    }
+    function markGameUp() {
+        if (!launching || gameUp) return;
+        gameUp = true;
+        step = 2;
+        stepAt = Date.now();
+        launchDismissTimer.restart();
+    }
+    function finishLaunch() {
+        if (!launching) return;
+        if (launchWithGamescope && lastGamescopeAddr) {
+            gamescopeFsTries = 0;
+            gamescopeFsRecheck.interval = 250;
+            gamescopeFsRecheck.restart();
+        }
+        launching = null; step = -1; gameUp = false; open = false;
+    }
+    function checkLaunchWindow() {
+        if (!launching || gameUp || windowCheck.running) return;
+        if (launching.platform === "steam") {
+            windowCheck.command = ["python3", "-I", Quickshell.shellDir + "/scripts/games.py", "window", "steam", launching.appid];
+            windowCheck.running = true;
+            return;
+        }
+        const run = activeRuns[launching.id] || (emuRun && emuRun.id === launching.id ? emuRun : null);
+        if (run) {
+            windowCheck.command = ["python3", "-I", Quickshell.shellDir + "/scripts/games.py", "window", String(run.pid)];
+            windowCheck.running = true;
         }
     }
     Process {
@@ -211,33 +628,36 @@ Singleton {
             onStreamFinished: {
                 const w = text.trim().split(" ");
                 if (w[0] === "no" || !w[0] || !root.launching || root.gameUp) return;
-                root.gameUp = true; root.step = 2; root.stepAt = Date.now();
+                const fs = parseInt(w[1] || "0");
+                if (root.launchWithGamescope) root.syncGamescopeWindow(w[0], isNaN(fs) ? -1 : fs);
+                root.markGameUp();
             }
         }
     }
     function stepCheck() {
         if (!launching || launchError) return;
         if (launching.platform === "steam") {
-            if (step === 0) stepperSteam.running = true;
-            else if (runningIds.indexOf(launching.appid) >= 0 && step < 2) { step = 2; stepAt = Date.now(); }
+            if (step === 0 && !stepperSteam.running) stepperSteam.running = true;
+            else if (runningIds.indexOf(launching.appid) >= 0 && step < 2) { step = 2; stepAt = Date.now(); checkLaunchWindow(); }
             // the game's process is up; stay until its window shows (Proton games take a while)
-            if (step === 2 && !gameUp && Date.now() - stepAt > 60000) gameUp = true;   // no window we can see: don't hold the screen
-            if (step === 2 && !gameUp && !windowCheck.running) { windowCheck.command = ["python3", "-I", Quickshell.shellDir + "/scripts/games.py", "window", "steam", launching.appid]; windowCheck.running = true; }
+            if (step === 2 && !gameUp && Date.now() - stepAt > 60000) markGameUp();   // no window we can see: don't hold the screen
+            if (step === 2 && !gameUp) checkLaunchWindow();
         } else if (launching.platform === "lutris") {
-            // Lutris starts the game from its own process: follow the steps on time
-            if (step < 2 && Date.now() - stepAt > 1500) { step++; stepAt = Date.now(); }
+            // Lutris starts the game from its own process: follow the steps briskly
+            if (step < 2 && Date.now() - stepAt > 500) { step++; stepAt = Date.now(); }
+            else if (step === 2 && !gameUp && Date.now() - stepAt > 500) markGameUp();
         } else {
-            if (step === 0 && Date.now() - stepAt > 1200) { step = 1; stepAt = Date.now(); }
-            if (step === 1 && emuRun && !windowCheck.running) { windowCheck.command = ["python3", "-I", Quickshell.shellDir + "/scripts/games.py", "window", String(emuRun.pid)]; windowCheck.running = true; }
-            if (step >= 0 && !emuRun && Date.now() - stepAt > 6000) launchError = launching.title + " didn't start. Check the emulator's program in Emulator settings.";
+            const run = activeRuns[launching.id] || (emuRun && emuRun.id === launching.id ? emuRun : null);
+            if (step === 0 && (run || Date.now() - stepAt > 400)) { step = 1; stepAt = Date.now(); }
+            if (step === 1 && run) checkLaunchWindow();
+            if (step >= 0 && !run && Date.now() - stepAt > 6000) launchError = launching.platform === "pc" ? (launching.title + " didn't start. Check its program path in Settings → Games.") : (launching.title + " didn't start. Check the emulator's program in Emulator settings.");
         }
-        if (step === 2 && (gameUp || launching.platform === "lutris") && Date.now() - stepAt > (gameUp ? 500 : 1500)) { launching = null; step = -1; open = false; }   // the game is up
-        if (launching && Date.now() - stepAt > 120000) launchError = (launching.platform === "steam" ? "Steam" : "The emulator") + " is taking a while.";
+        if (launching && !gameUp && Date.now() - stepAt > 120000) launchError = (launching.platform === "steam" ? "Steam" : launching.platform === "pc" ? launching.title : "The emulator") + " is taking a while.";
     }
     Process {
         id: stepperSteam
         command: ["pgrep", "-x", "steam"]
-        onExited: code => { if (code === 0 && root.step === 0) { root.steamRunning = true; root.step = 1; root.stepAt = Date.now(); } }
+        onExited: code => { if (code === 0 && root.step === 0) { root.steamRunning = true; root.step = 1; root.stepAt = Date.now(); root.pollActive(); } }
     }
     // "Emulator settings": the emulator's own app, opened normally (no game)
     function openEmulator(e) {
@@ -249,20 +669,34 @@ Singleton {
         }
         Quickshell.execDetached(e.program.startsWith("flatpak run ") ? ["sh", "-c", e.program] : [e.program.replace(/^~/, Quickshell.env("HOME"))]);
     }
-    function cancelLaunch() { launching = null; step = -1; launchError = ""; }
+    function cancelLaunch() { launchDismissTimer.stop(); gamescopeFsRecheck.stop(); gamescopeFsTries = 0; launching = null; step = -1; gameUp = false; lastGamescopeAddr = ""; launchError = ""; }
+    Process {
+        id: resumeProc
+        property int fallbackPid: 0
+        stdout: StdioCollector {
+            onStreamFinished: {
+                const addr = text.trim().split(" ")[0];
+                const pid = resumeProc.fallbackPid;
+                resumeProc.fallbackPid = 0;
+                const target = (addr && addr !== "no") ? "address:" + addr : (pid > 0 ? "pid:" + pid : "");
+                if (target) Quickshell.execDetached(["hyprctl", "dispatch", "hl.dsp.focus({ window = \"" + target + "\" })"]);
+            }
+        }
+    }
     function resume(g) {
         if (!g) return;
         open = false;
-        let target = "";
         if (g.platform === "steam") {
             if (!/^\d+$/.test(String(g.appid || ""))) return;
-            target = "class:^steam_app_" + g.appid + "$";
-        } else {
-            const pid = emuRun ? Number(emuRun.pid) : 0;
-            if (!Number.isInteger(pid) || pid <= 0) return;
-            target = "pid:" + pid;
+            Quickshell.execDetached(["hyprctl", "dispatch", "hl.dsp.focus({ window = \"class:^steam_app_" + g.appid + "$\" })"]);
+            return;
         }
-        Quickshell.execDetached(["hyprctl", "dispatch", "hl.dsp.focus({ window = \"" + target + "\" })"]);
+        const run = activeRuns[g.id] || (emuRun && emuRun.id === g.id ? emuRun : null);
+        const pid = run ? Number(run.pid) : 0;
+        if (!Number.isInteger(pid) || pid <= 0 || resumeProc.running) return;
+        resumeProc.fallbackPid = pid;
+        resumeProc.command = ["python3", "-I", Quickshell.shellDir + "/scripts/games.py", "window", String(pid)];
+        resumeProc.running = true;
     }
 
     // ---- art from SteamGridDB (scripts/artdb.py): right-click a game → Choose art ----
@@ -432,7 +866,7 @@ Singleton {
     }
     // appid -> { title, percent, done, total, state } while it downloads
     property var installing: ({})
-    function downloading(g) { return !!g && g.appid && installing[g.appid] !== undefined; }
+    function downloading(g) { return Boolean(g && g.appid && installing[g.appid] !== undefined); }
     Timer {
         interval: 2000; repeat: true; triggeredOnStart: true
         running: Object.keys(root.installing).length > 0
@@ -497,8 +931,21 @@ Singleton {
     Connections {
         target: Hyprland
         function onRawEvent(e) {
-            if (e.name === "openwindow") { const p = e.data.split(","); if (p[2] === "steam") root.hideSteamToast(p[0], p.slice(3).join(",")); }
-            else if (e.name === "windowtitlev2") { const p = e.data.split(","); root.hideSteamToast(p[0], p.slice(1).join(",")); }
+            if (e.name === "openwindow") {
+                const p = e.data.split(",");
+                if (p[2] === "steam") root.hideSteamToast(p[0], p.slice(3).join(","));
+                else if (p[2] === "gamescope" && (root.launching ? root.launchWithGamescope : (root.gamescopeEnabled && Object.keys(root.activeRuns).length > 0))) {
+                    root.syncGamescopeWindow(p[0], -1);
+                    if (root.launching && !root.gameUp) root.markGameUp();
+                    else { root.gamescopeFsTries = 0; gamescopeFsRecheck.interval = 250; gamescopeFsRecheck.restart(); }
+                } else if (root.launching && !root.gameUp) {
+                    if (root.launching.platform === "steam" && p[2] === "steam_app_" + root.launching.appid) {
+                        root.markGameUp();
+                    } else if (root.launching.platform !== "lutris") {
+                        root.checkLaunchWindow();
+                    }
+                }
+            } else if (e.name === "windowtitlev2") { const p = e.data.split(","); root.hideSteamToast(p[0], p.slice(1).join(",")); }
         }
     }
     property Timer refreshSoonInstalled: Timer { interval: 1500; onTriggered: root.refresh() }
@@ -543,6 +990,24 @@ Singleton {
         command: ["python3", "-I", Quickshell.shellDir + "/scripts/gamepad.py", "guide"]
         stdout: SplitParser { onRead: line => { if (line === "guide") root.toggle(); } }
     }
+    Process {
+        id: controllerIdleProc
+        stdout: SplitParser { onRead: line => console.info("controller-idle:", line) }
+        onExited: {
+            root._idleRunningMinutes = 0;
+            if (root._idleRestartPending) {
+                root._idleRestartPending = false;
+                root.syncControllerIdle();
+            } else if (root.stateLoaded && root.controllerIdleMinutes > 0) {
+                controllerIdleRestart.restart();
+            }
+        }
+    }
+    Timer {
+        id: controllerIdleRestart
+        interval: 5000
+        onTriggered: root.syncControllerIdle()
+    }
 
     GlobalShortcut {
         appid: "tide"
@@ -550,11 +1015,23 @@ Singleton {
         description: "Open the game launcher"
         onPressed: root.toggle()
     }
+    GlobalShortcut {
+        appid: "tide"
+        name: "fps"
+        description: "Toggle in-game FPS counter"
+        onPressed: root.toggleFps()
+    }
     IpcHandler {
         target: "games"
         function toggle(): void { root.toggle(); }
-        function state(): string { return JSON.stringify({ open: root.open, games: root.games.map(g => g.title + " [" + g.platform + "]"), running: root.runningIds, emuRun: root.emuRun, launching: root.launching ? root.launching.title : "", step: root.step, error: root.launchError, pad: root.pad, emulators: root.emulators.map(e => e.name) }); }
+        function state(): string { return JSON.stringify({ open: root.open, monitor: root.targetMonitor, games: root.games.map(g => g.title + " [" + g.platform + "]"), running: root.runningIds, emuRun: root.emuRun, activeRuns: root.activeRuns, fps: { position: root.fpsPosition, contrast: root.fpsContrast, size: root.fpsSize, mangoFound: root.mangoFound }, gamescope: { enabled: root.gamescopeEnabled, fullscreen: root.gamescopeFullscreen, hdr: root.gamescopeHdr, vrr: root.gamescopeVrr, found: root.gamescopeFound }, overrides: root.overrides, controllerIdleMinutes: root.controllerIdleMinutes, sidebarHidden: root.sidebarHidden, launching: root.launching ? root.launching.title : "", step: root.step, error: root.launchError, pad: root.pad, emulators: root.emulators.map(e => e.name) }); }
         function pad(word: string): void { root.padPressed(word); }
         function owned(): string { return JSON.stringify({ total: root.raw.length, notInstalled: root.raw.filter(g => g.installed === false).length, note: root.steamNote }); }
+        function fpsToggle(): void { root.toggleFps(); }
+        function fpsContrastToggle(): void { root.setFpsContrast(!root.fpsContrast); }
+        function fpsPosition(pos: string): void { root.setFpsPosition(pos); }
+        function fpsCycle(): void { root.cycleFpsPosition(); }
+        function gamescopeToggle(): void { root.setGamescopeEnabled(!root.gamescopeEnabled); }
+        function sidebarToggle(): void { root.setSidebarHidden(!root.sidebarHidden); }
     }
 }
