@@ -9,9 +9,15 @@ Singleton {
     property bool hasAi: false
     property bool hasVoice: false
     property bool hasTablets: false
+    property bool hasRgb: false
+    property bool hasMovie: false
+    property bool hasHdr: false
     property var ai: null
     property var voice: null
     property var tablets: null
+    property var rgb: null
+    property var movie: null
+    property var hdr: null
 
     readonly property bool aiEnabled: hasAi && !!ai && !!ai.enabled
     readonly property bool aiOpen: aiEnabled && !!ai.open
@@ -28,6 +34,7 @@ Singleton {
 
     readonly property bool tabletHasPlugins: hasTablets && !!tablets && !!tablets.hasPlugins
     readonly property var tabletActive: hasTablets && !!tablets ? tablets.active : null
+    readonly property bool rgbOk: hasRgb && !!rgb && !!rgb.ok
 
     function toggleAi() { if (ai && ai.toggle) ai.toggle(); }
     function startAi(manual) { if (ai && ai.start) ai.start(manual); }
@@ -75,6 +82,36 @@ Singleton {
         onExited: code => {
             if (code === 0) {
                 root._load("services/TabletAddon.qml", obj => { root.tablets = obj; root.hasTablets = true; });
+            }
+        }
+    }
+
+    Process {
+        running: true
+        command: ["test", "-f", Quickshell.shellDir + "/services/RgbAddon.qml"]
+        onExited: code => {
+            if (code === 0) {
+                root._load("services/RgbAddon.qml", obj => { root.rgb = obj; root.hasRgb = true; });
+            }
+        }
+    }
+
+    Process {
+        running: true
+        command: ["test", "-f", Quickshell.shellDir + "/services/MovieAddon.qml"]
+        onExited: code => {
+            if (code === 0) {
+                root._load("services/MovieAddon.qml", obj => { root.movie = obj; root.hasMovie = true; });
+            }
+        }
+    }
+
+    Process {
+        running: true
+        command: ["test", "-f", Quickshell.shellDir + "/services/HdrAddon.qml"]
+        onExited: code => {
+            if (code === 0) {
+                root._load("services/HdrAddon.qml", obj => { root.hdr = obj; root.hasHdr = true; });
             }
         }
     }

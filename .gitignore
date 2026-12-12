@@ -72,3 +72,22 @@ modes/dev/shell/services/Tablets.qml
 modes/dev/shell/services/TabletAddon.qml
 modes/dev/shell/settings/TabletSection.qml
 modes/dev/shell/scripts/tablets.py
+
+# Personal games list (added by user / local-only)
+/games.json
+
+# Optional local RGB add-on (not part of the public release)
+modes/dev/shell/scripts/rgb-apply.sh
+modes/dev/shell/services/RgbAddon.qml
+modes/dev/shell/bar/RgbRowAddon.qml
+
+# Optional local Movie Mode add-on (not part of the public release)
+modes/dev/shell/services/MovieMode.qml
+modes/dev/shell/services/MovieAddon.qml
+modes/dev/shell/bar/MovieCardAddon.qml
+
+# Optional local HDR add-on (not part of the public release)
+hypr/local-hdr.lua
+modes/dev/shell/services/HdrAddon.qml
+modes/dev/shell/settings/MonitorsHdrCard.qml
+modes/dev/shell/scripts/monitors-save-hdr.py

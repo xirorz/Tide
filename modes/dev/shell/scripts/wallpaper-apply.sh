@@ -100,7 +100,7 @@ if [[ -f "$HOME/.config/matugen/config.toml" && -s "$colors_from" && -x "$(dirna
     "$(dirname "$0")/matugen.sh" image "$colors_from" >/dev/null 2>&1 &
 fi
 
-if [[ "$rgb" == 1 ]]; then
+if [[ "$rgb" == 1 && -f "$(dirname "$0")/rgb-apply.sh" ]]; then
     # the lights take the wallpaper's color, vivid, at "rgbBrightness" (scripts/rgb-apply.sh)
     bash "$(dirname "$0")/rgb-apply.sh" >/dev/null 2>&1 &
 fi

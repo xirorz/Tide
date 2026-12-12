@@ -49,7 +49,8 @@ done
 
 # the lights: Tide's wallpaper colour again (scripts/rgb-apply.sh). When an optional
 # local matugen-openrgb.service restarts at login, wait for it to settle first (up to 60 s).
-if [ -x "$HOME/.local/bin/matugen-openrgb-sync" ] && [ -f "$HOME/.config/Tide/colors/colors.css" ]; then
+rgb_script="$(dirname "$(readlink -f "$0")")/rgb-apply.sh"
+if [ -f "$rgb_script" ] && [ -x "$HOME/.local/bin/matugen-openrgb-sync" ] && [ -f "$HOME/.config/Tide/colors/colors.css" ]; then
     (
         if systemctl --user cat matugen-openrgb.service >/dev/null 2>&1; then
             start=$(cut -d' ' -f1 /proc/uptime | cut -d. -f1)
