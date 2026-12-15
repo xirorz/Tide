@@ -91,6 +91,8 @@ enum Cmd {
         accept_licences: bool,
     },
     Uninstall { appid: u32 },
+    /// Cancel an in-progress download without touching an already installed game.
+    CancelDownload { appid: u32 },
     /// The download queue, with progress and speed.
     Downloads,
     /// Pause all downloads.
@@ -228,6 +230,10 @@ fn run(cli: Cli) -> std::result::Result<Value, Failure> {
         Cmd::Uninstall { appid } => {
             tell(progress, "removing", json!({ "appid": appid }));
             say::with(json!({ "appid": appid, "name": steam.uninstall(appid)?, "removed": true }), "removed")
+        }
+        Cmd::CancelDownload { appid } => {
+            tell(progress, "removing", json!({ "appid": appid }));
+            say::with(json!({ "appid": appid, "name": steam.cancel_download(appid)?, "cancelled": true }), "removed")
         }
         Cmd::Downloads => value(&steam.downloads()?),
         Cmd::Pause => value(&steam.set_downloads(false)?),

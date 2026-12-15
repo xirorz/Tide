@@ -31,6 +31,8 @@ pub enum Error {
     AlreadyInstalled(u32),
     #[error("app {0} is not installed")]
     AppNotInstalled(u32),
+    #[error("app {0} is not currently downloading")]
+    NotDownloading(u32),
     #[error("there is no install folder with index {0}")]
     NoSuchFolder(u32),
     #[error("not enough free space: {needed} bytes needed, {free} free")]
@@ -77,6 +79,7 @@ impl Error {
             Error::NotOwned(_) => "not-owned",
             Error::AlreadyInstalled(_) => "already-installed",
             Error::AppNotInstalled(_) => "app-not-installed",
+            Error::NotDownloading(_) => "not-downloading",
             Error::NoSuchFolder(_) => "no-such-folder",
             Error::NoSpace { .. } => "no-space",
             Error::LicenceRequired(_) => "licence-required",

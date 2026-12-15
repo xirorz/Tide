@@ -117,14 +117,16 @@ PanelWindow {
     property int optIdx: 0
     property bool optConfirmUninstall: false
     property int installBtnIdx: 1
+    property int cancelBtnIdx: 0
     property int artIdx: 0
     property string artFocus: "grid"         // "grid" | "footer"
     property int artFooterIdx: 1             // 0: reset, 1: close
     property string panel: ""             // "", "emulators", "edit": the emulator set-up (mouse and keyboard)
-    readonly property bool modalOpen: panel !== "" || Games.artGame !== null || Games.installAsk !== null || details || optionsOpen || Games.launching !== null
+    readonly property bool modalOpen: panel !== "" || Games.artGame !== null || Games.installAsk !== null || Games.cancelAsk !== null || details || optionsOpen || Games.launching !== null
     function back() {
         if (Games.artGame) Games.artGame = null;
         else if (Games.installAsk) Games.cancelAsk();
+        else if (Games.cancelAsk) Games.dismissCancelAsk();
         else if (details) { details = false; confirmUninstall = false; }
         else if (optionsOpen) { optionsOpen = false; optConfirmUninstall = false; }
         else if (Games.launching) Games.cancelLaunch();
@@ -219,7 +221,7 @@ PanelWindow {
         if (item.key !== "uninstall") optConfirmUninstall = false;
         if (item.key === "play") {
             optionsOpen = false;
-            Games.downloading(gl.g) ? Games.cancelInstall(gl.g) : Games.launch(gl.g);
+            Games.downloading(gl.g) ? Games.askCancelInstall(gl.g) : Games.launch(gl.g);
         } else if (item.key === "play_direct") {
             optionsOpen = false;
             Games.launch(gl.g, true);
@@ -257,7 +259,7 @@ PanelWindow {
     }
     function triggerHeroAction(key) {
         if (!gl.g) return;
-        if (key === "play") { Games.downloading(gl.g) ? Games.cancelInstall(gl.g) : Games.launch(gl.g); }
+        if (key === "play") { Games.downloading(gl.g) ? Games.askCancelInstall(gl.g) : Games.launch(gl.g); }
         else if (key === "fav") Games.toggleFav(gl.g.id);
         else if (key === "art") Games.chooseArt(gl.g, "cover");
         else if (key === "details") openDetails();
@@ -426,6 +428,14 @@ PanelWindow {
             }
             return;
         }
+        if (Games.cancelAsk !== null) {
+            if (word === "left" || word === "right") cancelBtnIdx = cancelBtnIdx === 0 ? 1 : 0;
+            else if (word === "ok") {
+                if (cancelBtnIdx === 0) Games.dismissCancelAsk();
+                else Games.confirmCancelInstall();
+            }
+            return;
+        }
         if (details) {
             const hasUn = !!gl.g && gl.g.platform === "steam" && gl.g.installed !== false;
             if (hasUn && (word === "left" || word === "right")) detailsBtnIdx = detailsBtnIdx === 0 ? 1 : 0;
@@ -442,6 +452,7 @@ PanelWindow {
         function onArtGameChanged() { gl.artIdx = 0; gl.artFocus = "grid"; if (!Games.artGame) keys.forceActiveFocus(); }
         function onArtKindChanged() { gl.artIdx = 0; gl.artFocus = "grid"; }
         function onInstallAskChanged() { if (Games.installAsk) gl.installBtnIdx = 1; }
+        function onCancelAskChanged() { if (Games.cancelAsk) gl.cancelBtnIdx = 0; }
         function onSidebarHiddenChanged() { if (Games.sidebarHidden && gl.zone === "side") gl.zone = gl.shown.length ? "shelf" : "hero"; }
         function onPadPressed(word) {
             if (gl.modalOpen) { gl.handleModalPad(word); return; }
@@ -450,7 +461,7 @@ PanelWindow {
                 if (gl.zone === "side") gl.triggerSideItem(gl.sideFocusedItem);
                 else if (gl.zone === "hero") gl.triggerHeroAction(gl.heroFocused);
                 else if (gl.zone === "top") gl.triggerTopAction(gl.topFocused);
-                else if (gl.g) { Games.downloading(gl.g) ? Games.cancelInstall(gl.g) : Games.launch(gl.g); }
+                else if (gl.g && !Games.downloading(gl.g)) Games.launch(gl.g);
             }
             else if (word === "play" && gl.g) Games.launch(gl.g);
             else if (word === "back") { if (gl.zone !== "shelf") gl.zone = "shelf"; else gl.back(); }
@@ -797,7 +808,7 @@ PanelWindow {
                     color: dl ? Theme.white(hovered ? 0.2 : 0.14) : hovered ? Qt.lighter(Theme.accent, 1.08) : Theme.accent
                     border.width: gl.heroFocused === "play" ? gl.u(2.5) : 0
                     border.color: dl ? Theme.accent : "#FFFFFF"
-                    onClicked: dl ? Games.cancelInstall(gl.g) : Games.launch(gl.g)
+                    onClicked: dl ? Games.askCancelInstall(gl.g) : Games.launch(gl.g)
                     Row {
                         id: playRow
                         anchors.centerIn: parent
@@ -1378,6 +1389,51 @@ PanelWindow {
                             opacity: enabled ? 1 : 0.5
                             onClicked: Games.confirmInstall(lic)
                         }
+                    }
+                }
+            }
+        }
+
+        // ============ CANCEL DOWNLOAD (asks first; safe against completion race) ============
+        Rectangle {
+            anchors.fill: parent
+            visible: Games.cancelAsk !== null
+            color: Qt.rgba(0, 0, 0, 0.55)
+            MouseArea { anchors.fill: parent; onClicked: Games.dismissCancelAsk() }
+            Rectangle {
+                anchors.centerIn: parent
+                width: gl.u(460); height: cc.implicitHeight + gl.u(52); radius: gl.u(26)
+                color: Qt.rgba(24 / 255, 24 / 255, 27 / 255, 0.95)
+                border.width: 1; border.color: Theme.white(0.14)
+                MouseArea { anchors.fill: parent }
+                ColumnLayout {
+                    id: cc
+                    x: gl.u(26); y: gl.u(26)
+                    width: parent.width - gl.u(52)
+                    spacing: gl.u(14)
+                    Row {
+                        spacing: gl.u(14)
+                        ClippingRectangle {
+                            width: gl.u(56); height: gl.u(74); radius: gl.u(10)
+                            color: "#18181B"
+                            Image { anchors.fill: parent; readonly property string c: Games.cancelAsk && Games.cancelAsk.cover ? Games.cancelAsk.cover : ""; source: c ? (c.startsWith("/") ? "file://" : "") + c : ""; fillMode: Image.PreserveAspectCrop; asynchronous: true; sourceSize.width: 120 }
+                        }
+                        Column {
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: gl.u(3)
+                            Text { width: gl.u(320); elide: Text.ElideRight; text: "Cancel " + (Games.cancelAsk ? Games.cancelAsk.title : "") + " download?"; color: Theme.text; font.family: Theme.sans; font.pixelSize: gl.u(17); font.weight: Font.Bold }
+                            Text {
+                                text: Games.cancelAsk ? gl.meta(Games.cancelAsk) : ""
+                                color: Theme.soft; font.family: Theme.sans; font.pixelSize: gl.u(12)
+                            }
+                        }
+                    }
+                    Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; text: "This removes the partial download from Steam. If the install already finished, nothing will be removed."; color: Theme.muted; font.family: Theme.sans; font.pixelSize: gl.u(11.5) }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Item { Layout.fillWidth: true }
+                        CardBtn { k: gl.k; focused: gl.cancelBtnIdx === 0; label: "Keep downloading"; onClicked: Games.dismissCancelAsk() }
+                        CardBtn { k: gl.k; focused: gl.cancelBtnIdx === 1; label: "Cancel download"; danger: true; onClicked: Games.confirmCancelInstall() }
                     }
                 }
             }

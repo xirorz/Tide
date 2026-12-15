@@ -887,6 +887,7 @@ Singleton {
                     if (it && it.completed) {
                         Quickshell.execDetached(["notify-send", "-a", "Tide", "--", now[id].title + " is installed", "Ready to play in the game launcher"]);
                         delete now[id];
+                        if (root.cancelAsk && String(root.cancelAsk.appid) === id) root.cancelAsk = null;
                         root.refreshSoonInstalled.restart();
                         continue;
                     }
@@ -900,6 +901,7 @@ Singleton {
                             Quickshell.execDetached(["notify-send", "-a", "Tide", "--", now[id].title + " is installed", "Ready to play in the game launcher"]);
                         }
                         delete now[id];
+                        if (root.cancelAsk && String(root.cancelAsk.appid) === id) root.cancelAsk = null;
                         root.refreshSoonInstalled.restart();
                         continue;
                     }
@@ -949,13 +951,59 @@ Singleton {
         }
     }
     property Timer refreshSoonInstalled: Timer { interval: 1500; onTriggered: root.refresh() }
-    // Cancel while downloading, and Uninstall (both remove the game; the launcher asks first)
+    // Cancel while downloading uses `cancel-download` (re-checks disk manifest + live queue);
+    // Uninstall uses `uninstall` and asks for confirmation in the launcher first.
+    property var cancelAsk: null
+    function askCancelInstall(g) {
+        if (!g || !downloading(g) || cancelProc.running) return;
+        cancelAsk = g;
+    }
+    function dismissCancelAsk() { cancelAsk = null; }
+    function confirmCancelInstall() {
+        const g = cancelAsk;
+        cancelAsk = null;
+        if (g) cancelInstall(g);
+    }
     function cancelInstall(g) {
-        if (!g) return;
-        Quickshell.execDetached(steamArgs.concat(["uninstall", g.appid]));
-        steamQuiet();
-        const now = Object.assign({}, installing); delete now[g.appid]; installing = now;
-        refreshSoonInstalled.restart();
+        if (!g || !g.appid || cancelProc.running) return;
+        cancelProc.targetGame = g;
+        cancelProc.command = steamArgs.concat(["cancel-download", String(g.appid)]);
+        cancelProc.running = true;
+    }
+    Process {
+        id: cancelProc
+        property var targetGame: null
+        stdout: StdioCollector {
+            onStreamFinished: {
+                const g = cancelProc.targetGame;
+                cancelProc.targetGame = null;
+                if (!g) return;
+                let d = null;
+                try { d = JSON.parse(text); } catch (e) {}
+                if (d && !d.error && d.cancelled) {
+                    const now = Object.assign({}, root.installing);
+                    delete now[g.appid];
+                    root.installing = now;
+                    root.steamQuiet();
+                    root.refreshSoonInstalled.restart();
+                    Quickshell.execDetached(["notify-send", "-a", "Tide", "--", "Cancelled " + g.title, "Partial download files were removed"]);
+                } else if (d && d.error && d.error.code === "already-installed") {
+                    const now = Object.assign({}, root.installing);
+                    delete now[g.appid];
+                    root.installing = now;
+                    root.refreshSoonInstalled.restart();
+                    Quickshell.execDetached(["notify-send", "-a", "Tide", "--", g.title + " already finished installing", "Nothing was removed — use Uninstall if you want to remove it"]);
+                } else if (d && d.error && d.error.code === "not-downloading") {
+                    const now = Object.assign({}, root.installing);
+                    delete now[g.appid];
+                    root.installing = now;
+                    root.refreshSoonInstalled.restart();
+                    Quickshell.execDetached(["notify-send", "-a", "Tide", "--", g.title + " is no longer downloading", "Nothing was removed"]);
+                } else {
+                    Quickshell.execDetached(["notify-send", "-a", "Tide", "--", "Could not cancel " + g.title, (d && d.error && d.error.message) || "Check Steam downloads"]);
+                }
+            }
+        }
     }
     function uninstall(g) {
         if (!g || g.platform !== "steam") return;

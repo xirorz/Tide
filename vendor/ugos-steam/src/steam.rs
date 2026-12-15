@@ -256,6 +256,19 @@ struct Owned {
     name: String,
 }
 
+#[derive(Deserialize)]
+struct CancelOutcome {
+    owned: bool,
+    #[serde(default)]
+    downloading: bool,
+    #[serde(default)]
+    completed: bool,
+    #[serde(default)]
+    removed: bool,
+    #[serde(default)]
+    name: String,
+}
+
 #[derive(Debug, PartialEq)]
 pub enum Ended {
     /// The game was seen running and then went away by itself.
@@ -534,6 +547,27 @@ impl Steam<'_> {
             Owned { installed: false, .. } => Err(Error::AppNotInstalled(appid)),
             Owned { removed: false, .. } => Err(Error::Timeout("the game to be removed".into())),
             Owned { name, .. } => Ok(name),
+        }
+    }
+
+    /// Cancels an in-progress download only if the app is not already fully installed on
+    /// disk and is still active/queued (not completed) in Steam's download queue.
+    pub fn cancel_download(&self, appid: u32) -> Result<String> {
+        self.require_ready()?;
+        let folders: Vec<String> = self.folders()?.into_iter().filter(|f| f.mounted).map(|f| f.path).collect();
+        let Some(ids) = local::installed_ids(&folders) else {
+            return Err(Error::NotReady("cannot verify installed apps on disk".into()));
+        };
+        if ids.contains(&appid) {
+            return Err(Error::AlreadyInstalled(appid));
+        }
+        let done: CancelOutcome = parse("cancel_download", self.client.run(&js::cancel_download(appid))?)?;
+        match done {
+            CancelOutcome { owned: false, .. } => Err(Error::NotOwned(appid)),
+            CancelOutcome { completed: true, .. } => Err(Error::AlreadyInstalled(appid)),
+            CancelOutcome { downloading: false, .. } => Err(Error::NotDownloading(appid)),
+            CancelOutcome { removed: false, .. } => Err(Error::Timeout("the download to be cancelled".into())),
+            CancelOutcome { name, .. } => Ok(name),
         }
     }
 

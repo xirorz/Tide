@@ -598,6 +598,44 @@ fn uninstall_reports_what_happened() {
 }
 
 #[test]
+fn cancel_download_refuses_completed_or_inactive_and_cancels_in_progress() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+
+    // 1. Fully installed on disk (StateFlags=4): refuse before calling cancel_download JS.
+    let full_folder = library_folder(dir.path(), "full", &[1509960]);
+    let full_folders = json!([{ "index": 0, "path": full_folder, "label": "", "capacity": 1000, "free": 500, "default": true, "mounted": true, "apps": 1 }]);
+    let installed_fake = Fake::ready().with("folders", full_folders);
+    assert_eq!(code(steam(&installed_fake, &HERE, &state).cancel_download(1509960)), "already-installed");
+    assert!(!installed_fake.asked.borrow().iter().any(|(n, _)| *n == "cancel_download"));
+
+    // 2. Folder has no finished manifest, yet live queue reports completed: true -> refuse.
+    let empty_folder = library_folder(dir.path(), "partial", &[]);
+    let partial_folders = json!([{ "index": 0, "path": empty_folder, "label": "", "capacity": 1000, "free": 500, "default": true, "mounted": true, "apps": 0 }]);
+    let completed_fake = Fake::ready()
+        .with("folders", partial_folders.clone())
+        .with("cancel_download", json!({ "owned": true, "downloading": false, "completed": true, "removed": false, "name": "PICO PARK" }));
+    assert_eq!(code(steam(&completed_fake, &HERE, &state).cancel_download(1509960)), "already-installed");
+
+    // 3. Not downloading -> refuse with not-downloading.
+    let inactive_fake = Fake::ready()
+        .with("folders", partial_folders.clone())
+        .with("cancel_download", json!({ "owned": true, "downloading": false, "completed": false, "removed": false, "name": "PICO PARK" }));
+    assert_eq!(code(steam(&inactive_fake, &HERE, &state).cancel_download(1509960)), "not-downloading");
+
+    // 4. Manifest with StateFlags=1026 (in-progress, bit 4 unset) and active queue item -> succeeds.
+    std::fs::write(
+        std::path::Path::new(&empty_folder).join("steamapps/appmanifest_1509960.acf"),
+        "\"AppState\"\n{\n\t\"appid\"\t\t\"1509960\"\n\t\"StateFlags\"\t\t\"1026\"\n}\n",
+    )
+    .unwrap();
+    let ok_fake = Fake::ready()
+        .with("folders", partial_folders)
+        .with("cancel_download", json!({ "owned": true, "downloading": true, "completed": false, "removed": true, "name": "PICO PARK" }));
+    assert_eq!(steam(&ok_fake, &HERE, &state).cancel_download(1509960).unwrap(), "PICO PARK");
+}
+
+#[test]
 fn downloads_show_the_queue_idle_and_busy() {
     let dir = tempfile::tempdir().unwrap();
     let idle = Fake::ready().with("downloads", recorded("downloads"));

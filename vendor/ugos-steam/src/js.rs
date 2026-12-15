@@ -364,6 +364,46 @@ return { owned: true, installed: true, removed: gone, name: a.display_name };
     )
 }
 
+/// Cancels an in-progress download after re-verifying inside Steam's live queue
+/// that the item is still present and not completed, so a race with download
+/// completion cannot uninstall a newly installed game.
+pub fn cancel_download(appid: u32) -> Script {
+    Script::new(
+        "cancel_download",
+        Page::Shared,
+        45,
+        concat!(
+            r#"
+need('SteamClient.Downloads.RegisterForDownloadItems'); need('SteamClient.Installs.OpenUninstallWizard'); need('appStore.GetAppOverviewByAppID');
+"#,
+            include_str!("js_overview.inc"),
+            r#"
+const a = appStore.GetAppOverviewByAppID(ARG.appid);
+if (!a) return { owned: false };
+const once = (register, what) => { let h, done = false; const stop = () => { if (h) { const u = h; h = null; try { u.unregister(); } catch (e) {} } }; const p = new Promise((yes) => { h = register((...args) => { if (done) return; done = true; stop(); yes(args); }); if (done) stop(); }); return wait(p, what).finally(() => { done = true; stop(); }); };
+const findItem = async () => {
+  const [, lists] = await once((f) => SteamClient.Downloads.RegisterForDownloadItems(f), 'RegisterForDownloadItems');
+  const local = (Array.isArray(lists) ? lists : []).find((l) => String(l.remote_client_id) === '0') || { item_data: [] };
+  return (local.item_data || []).find((x) => Number(x.appid) === ARG.appid) || null;
+};
+const item = await findItem();
+if (!item) return { owned: true, downloading: false, completed: false, removed: false, name: a.display_name };
+if (item.completed) return { owned: true, downloading: false, completed: true, removed: false, name: a.display_name };
+SteamClient.Installs.OpenUninstallWizard([ARG.appid], '0', true);
+let gone = false;
+for (let n = 0; n < 80 && !gone; n++) {
+  await sleep(250);
+  const cur = await findItem();
+  const now = appStore.GetAppOverviewByAppID(ARG.appid);
+  gone = !cur && (!now || !here(now));
+}
+return { owned: true, downloading: true, completed: false, removed: gone, name: a.display_name };
+"#
+        ),
+        serde_json::json!({ "appid": appid }),
+    )
+}
+
 /// The download queue. Both registrations call back at once with the current state.
 pub fn downloads() -> Script {
     Script::new(
@@ -770,7 +810,7 @@ mod tests {
 
     #[test]
     fn every_script_is_wrapped_so_it_cannot_throw() {
-        for s in [state(), sign_in_page(), accounts(), library(), game(1), folders(), install_size(1, None), install(1, None, false), uninstall(1), downloads(), enable_downloads(true), launch(1), running(), stop_app(1), setting_read(&OVERLAY), setting_send(&NO_TOASTS, true), launch_state(1, 0), launch_skip(1), activity(), cancel_launch(1, Some(2)), client_version(), friends(crate::friends::fields()), friends_check(crate::friends::fields())]
+        for s in [state(), sign_in_page(), accounts(), library(), game(1), folders(), install_size(1, None), install(1, None, false), uninstall(1), cancel_download(1), downloads(), enable_downloads(true), launch(1), running(), stop_app(1), setting_read(&OVERLAY), setting_send(&NO_TOASTS, true), launch_state(1, 0), launch_skip(1), activity(), cancel_launch(1, Some(2)), client_version(), friends(crate::friends::fields()), friends_check(crate::friends::fields())]
         {
             let source = s.source();
             assert!(source.starts_with("(async () => {"), "{}", s.name);
@@ -785,6 +825,9 @@ mod tests {
         assert!(dl.contains("clearTimeout(t)"));
         assert!(dl.contains("u.unregister()"));
         assert!(dl.contains(".finally("));
+        let cd = cancel_download(1).source();
+        assert!(cd.contains("u.unregister()"));
+        assert!(cd.contains(".finally("));
         let inst = install(1, None, false).source();
         assert!(inst.contains("Object.getOwnPropertyDescriptor(store, k)"));
         assert!(inst.contains("Object.defineProperty(store, k, saved[k])"));
