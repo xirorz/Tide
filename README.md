@@ -6,6 +6,8 @@ an update center and a login screen manager. Lightweight, and every feature can 
 turned off. The shell itself is in `modes/dev/shell`; its full notes are in
 `modes/dev/README.md`.
 
+**Already installed Tide?** [Update it once from the terminal, then use the Updates panel.](#update-tide)
+
 ![Tide on a 4K screen](docs/screenshots/desktop.jpg)
 
 **The island in action**: the clock in the middle of the bar turns into whatever you need, then back.
@@ -60,6 +62,56 @@ Close-ups at full size (taken on a 4K screen, interface at 115%), so the text is
 **Desktop widgets**
 
 ![Widgets](docs/screenshots/widgets.jpg)
+
+## Update Tide
+
+Already see a **Tide** row in the **Updates** panel? Skip straight to
+[future updates](#future-updates-in-the-panel).
+
+### One last manual update
+
+If the panel has no **Tide** row, run this one-time update from a terminal.
+You don't need to reinstall Tide or use `sudo`. These commands work even if
+the installer linked `~/.config/Tide` to a clone elsewhere.
+
+First, check where Tide came from and whether you have local changes.
+
+```sh
+git -C "$HOME/.config/Tide" remote get-url origin
+git -C "$HOME/.config/Tide" status --short --branch
+```
+
+Continue only if the remote is the official `xirorz/Tide` repository on
+GitHub, the branch is `main`, and there are no local changes or commits
+ahead of `origin/main`. A “behind” count is fine. If you use a fork or have
+local edits, review them in Git before updating.
+
+Run both lines together to get the latest public version.
+
+```sh
+git -C "$HOME/.config/Tide" fetch origin main &&
+git -C "$HOME/.config/Tide" merge --ff-only --no-autostash --no-overwrite-ignore FETCH_HEAD
+```
+
+If Git reports a conflict or refuses to fast-forward, stop and review the
+files it lists. Avoid forcing the update or deleting local files.
+
+After the update succeeds, **log out of Hyprland and log back in**. Open
+**Updates** in the tray and look for the **Tide** row. If it says
+**Up to date**, you're ready for future updates.
+
+### Future updates in the panel
+
+1. Open **Updates** from the tray. Tide checks automatically on the same
+   schedule as package updates. Click **Check** in the **Tide** row to check now.
+2. When an update is available, review the current and incoming commit IDs
+   and the latest change. Click **Update Tide** in that row. The package
+   update button handles system packages separately.
+3. Quickshell may reload while the update installs. Log out and back in to
+   apply all changes.
+
+The panel leaves custom branches, forks, local edits and diverged histories
+for manual review. It never resets or stashes your work.
 
 ## Install
 
@@ -125,28 +177,6 @@ It works from a bare console right after installing Arch or CachyOS: you need yo
 Tide lives in `~/.config/Tide` (the installer links it there if you cloned it
 elsewhere). Your own settings are made on first use and stay out of the repo; extras
 only your PC needs (its hardware, apps, startup programs) go in `hypr/local.lua`.
-
-## Update Tide
-
-Open **Updates** in the tray. Tide checks the public `main` branch on the
-same schedule as package updates. Use **Check** in the Tide row to refresh
-it separately. When a new version is ready, review the commit IDs and latest
-change, then click **Update Tide**. This updates Tide only. The package update
-button does not install Tide. Quickshell may reload during the update. Log out
-and back in to pick up all changes.
-
-For an older installation without the Tide row, run these commands once in a
-clean clone of the official repository on `main`, then log out and back in.
-
-```sh
-git -C "$HOME/.config/Tide" fetch origin main &&
-git -C "$HOME/.config/Tide" merge --ff-only --no-autostash --no-overwrite-ignore FETCH_HEAD
-```
-
-The panel requires a Git clone of the official repository. It leaves tracked
-edits, custom branches, forks and diverged histories for manual review. It
-never resets or stashes your work. If an incoming file conflicts with a
-local file, review it in Git before continuing.
 
 ## Credits
 
