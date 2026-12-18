@@ -154,12 +154,12 @@ hl.bind("SUPER + mouse_down", hl.dsp.focus({ workspace = "e+1" }))
 hl.bind("SUPER + mouse_up", hl.dsp.focus({ workspace = "e-1" }))
 hl.bind("SUPER + mouse:272", hl.dsp.window.drag(), { mouse = true })
 hl.bind("SUPER + mouse:273", hl.dsp.window.resize(), { mouse = true })
-hl.bind("XF86AudioRaiseVolume", hl.dsp.exec_cmd("wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ 5%+; qs -p " .. TIDE .. "/modes/dev/shell ipc call island volume"), { release = true, locked = true })
-hl.bind("XF86AudioLowerVolume", hl.dsp.exec_cmd("wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-; qs -p " .. TIDE .. "/modes/dev/shell ipc call island volume"), { release = true, locked = true })
-hl.bind("XF86AudioMute", hl.dsp.exec_cmd("wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle; qs -p " .. TIDE .. "/modes/dev/shell ipc call island volume"), { release = true, locked = true })
+hl.bind("XF86AudioRaiseVolume", hl.dsp.exec_cmd("wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ 5%+; ~/.config/Tide/bin/tide-qs -p " .. TIDE .. "/modes/dev/shell ipc call island volume"), { release = true, locked = true })
+hl.bind("XF86AudioLowerVolume", hl.dsp.exec_cmd("wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-; ~/.config/Tide/bin/tide-qs -p " .. TIDE .. "/modes/dev/shell ipc call island volume"), { release = true, locked = true })
+hl.bind("XF86AudioMute", hl.dsp.exec_cmd("wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle; ~/.config/Tide/bin/tide-qs -p " .. TIDE .. "/modes/dev/shell ipc call island volume"), { release = true, locked = true })
 hl.bind("XF86AudioMicMute", hl.dsp.exec_cmd("wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle"), { release = true, locked = true })
-hl.bind("XF86MonBrightnessUp", hl.dsp.exec_cmd("brightnessctl -e4 -n2 set 5%+; qs -p " .. TIDE .. "/modes/dev/shell ipc call island brightness"), { locked = true, repeating = true })
-hl.bind("XF86MonBrightnessDown", hl.dsp.exec_cmd("brightnessctl -e4 -n2 set 5%-; qs -p " .. TIDE .. "/modes/dev/shell ipc call island brightness"), { locked = true, repeating = true })
+hl.bind("XF86MonBrightnessUp", hl.dsp.exec_cmd("brightnessctl -e4 -n2 set 5%+; ~/.config/Tide/bin/tide-qs -p " .. TIDE .. "/modes/dev/shell ipc call island brightness"), { locked = true, repeating = true })
+hl.bind("XF86MonBrightnessDown", hl.dsp.exec_cmd("brightnessctl -e4 -n2 set 5%-; ~/.config/Tide/bin/tide-qs -p " .. TIDE .. "/modes/dev/shell ipc call island brightness"), { locked = true, repeating = true })
 hl.bind("XF86AudioNext", hl.dsp.exec_cmd("playerctl next"), { locked = true })
 hl.bind("XF86AudioPause", hl.dsp.exec_cmd("playerctl play-pause"), { locked = true })
 hl.bind("XF86AudioPlay", hl.dsp.exec_cmd("playerctl play-pause"), { locked = true })
@@ -205,8 +205,8 @@ hl.on("hyprland.start", function()
         .. "systemctl --user start --no-block hypridle.service hyprpolkitagent.service; "
         .. "systemctl --user restart --no-block tide-awww.service; "
         .. "if ! pgrep -f '^(/usr/bin/)?qs -p " .. shellDir .. "$' >/dev/null; then "
-        .. "if command -v uwsm-app >/dev/null 2>&1; then exec uwsm-app -- qs -p \"" .. shellDir .. "\"; "
-        .. "else exec qs -p \"" .. shellDir .. "\"; fi; fi"
+        .. "if command -v uwsm-app >/dev/null 2>&1; then exec uwsm-app -- ~/.config/Tide/bin/tide-qs -p \"" .. shellDir .. "\"; "
+        .. "else exec ~/.config/Tide/bin/tide-qs -p \"" .. shellDir .. "\"; fi; fi"
     )
     -- clipboard history watchers are managed on demand by Tide's shell (ClipHist.qml)
     local mainMon = ""

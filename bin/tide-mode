@@ -612,7 +612,7 @@ def ask_first(m):
     """A lock-in started by hand asks in the island first; the island's Start runs
     tide-mode again with --confirmed. False when there's no Tide shell to ask."""
     shell = TIDE / "modes/dev/shell"
-    r = subprocess.run(["qs", "-p", str(shell), "ipc", "call", "session", "askStart", m["id"]], capture_output=True, text=True)
+    r = subprocess.run([str(TIDE / "bin/tide-qs"), "-p", str(shell), "ipc", "call", "session", "askStart", m["id"]], capture_output=True, text=True)
     return r.returncode == 0 and "not found" not in (r.stdout + r.stderr).lower()
 
 

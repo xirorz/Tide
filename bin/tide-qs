@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Preserve the process name used by Tide's restart and session handlers.
+source "$(dirname "$(readlink -f "$0")")/../install/qt.sh" || exit 1
+qs_bin=qs
+if [[ -x $tide_qs_local ]]; then
+    select_qs || echo "Tide could not inspect Quickshell. Trying qs from PATH." >&2
+fi
+exec -a qs "$qs_bin" "$@"

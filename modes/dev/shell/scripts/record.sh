@@ -249,7 +249,7 @@ cleanup() {
         return
     fi
     if [[ "$notified_start" == 1 ]]; then
-        qs -p "$shell_dir" ipc call recording stopped >/dev/null 2>&1 || true
+        "$HOME/.config/Tide/bin/tide-qs" -p "$shell_dir" ipc call recording stopped >/dev/null 2>&1 || true
     fi
     if [[ "$pid_written" == 1 && -n "$rec_pid" && -n "$rec_start" ]]; then
         remove_pid_file_if_owned "$rec_pid" "$rec_start"
@@ -296,7 +296,7 @@ if ! write_pid_file "$rec_pid" "$rec_start" "$rec_epoch"; then
 fi
 pid_written=1
 
-if ! qs -p "$shell_dir" ipc call recording startManaged >/dev/null 2>&1; then
+if ! "$HOME/.config/Tide/bin/tide-qs" -p "$shell_dir" ipc call recording startManaged >/dev/null 2>&1; then
     abort_untracked_child "$rec_pid"
     remove_pid_file_if_owned "$rec_pid" "$rec_start"
     pid_written=0

@@ -85,36 +85,34 @@ install_user_file() {  # safely install $1 -> $2 without ever writing through a 
     fi
 }
 
-# Use the same arguments as Hyprland so path-specific qs wrappers select
-# the right build. Both versions come from the executable, not package names.
+source "$HERE/install/qt.sh"
 check_qt() {
-    local info runtime built line
-    local pattern='^Qt:[[:space:]]+([0-9]+\.[0-9]+\.[0-9]+)[[:space:]]+\(built against ([0-9]+\.[0-9]+\.[0-9]+)\)'
-    if ! info=$(LC_ALL=C qs -p "$TIDE/modes/dev/shell" --version -v 2>&1); then
-        echo "Cannot run Quickshell (qs). Check your installation and PATH." >&2
-        echo "$info" >&2
+    if ! select_qs; then
+        echo "Could not verify Qt. Check qs -p \"$TIDE/modes/dev/shell\" --version -v." >&2
         return 1
     fi
-    while IFS= read -r line; do
-        if [[ $line =~ $pattern ]]; then
-            runtime=${BASH_REMATCH[1]}
-            built=${BASH_REMATCH[2]}
-            if [[ $runtime == "$built" ]]; then
-                say "Quickshell and Qt match ($runtime)."
-                return 0
-            fi
-            echo "Quickshell was built for Qt $built but loads Qt $runtime. Tide may crash." >&2
-            echo "Update the full system. If the mismatch remains, use a Quickshell build for Qt $runtime." >&2
-            echo "Run ./install.sh --check-qt again before installing." >&2
-            if (( ALLOW_QT_MISMATCH && ! CHECK_QT )); then
-                say "Continuing at your request despite the Qt mismatch."
-                return 0
-            fi
+    if [[ $qt_runtime == "$qt_built" ]]; then
+        say "Quickshell and Qt match ($qt_runtime, $qs_bin)."
+        return 0
+    fi
+    echo "Quickshell was built for Qt $qt_built but loads Qt $qt_runtime. Tide may crash." >&2
+    if (( CHECK_QT )); then
+        echo "Run ./install.sh to rebuild Quickshell for Tide." >&2
+        return 1
+    elif (( ALLOW_QT_MISMATCH )); then
+        say "Skipping repair at your request despite the Qt mismatch."
+    elif (( DRY )); then
+        say "would install missing build dependencies and rebuild Quickshell for Qt $qt_runtime"
+    else
+        say "Building a Tide-only copy of Quickshell for Qt $qt_runtime. This may take several minutes."
+        if ! bash "$HERE/install/rebuild-quickshell.sh" "$qt_runtime" ||
+           ! select_qs || [[ $qt_runtime != "$qt_built" ]]; then
+            echo "Quickshell repair failed. Desktop configuration was left untouched." >&2
+            echo "Check the build errors above or update the full system and rerun the installer." >&2
             return 1
         fi
-    done <<< "$info"
-    echo "Could not verify the Qt versions. Check qs -p \"$TIDE/modes/dev/shell\" --version -v." >&2
-    return 1
+        say "Verified Quickshell for Qt $qt_runtime ($qs_bin)."
+    fi
 }
 
 if (( CHECK_QT )); then

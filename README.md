@@ -85,11 +85,16 @@ them as `<file>.before-tide`. It's safe to run again; `./install.sh --dry-run` o
 shows what it would do. Then restart, pick Hyprland on the login screen and log in.
 
 The installer checks Quickshell's Qt build and runtime versions before replacing
-your desktop configuration. Run `./install.sh --check-qt` after a system update
-to repeat the check without installing anything. If the versions differ, update
-the full system and check again. You may need a Quickshell package rebuilt for
-your installed Qt. The installer stops on a mismatch even with `--yes`.
-Use `--allow-qt-mismatch` only if you accept the risk of crashes.
+your desktop configuration. If they differ, it installs missing build dependencies
+with pacman and builds a pinned Quickshell 0.3.2 from source as your user.
+This can take several minutes. Tide verifies the result before saving it in
+`~/.local/state/tide/quickshell/`. Other shells keep their usual Quickshell.
+Tide prefers the regular `qs` again once its Qt versions match.
+
+After an update, run `./install.sh --check-qt` to check without installing anything.
+Rerun `./install.sh` to repair a mismatch. If verification or compilation fails,
+the installer stops before changing your desktop configuration. Use
+`--allow-qt-mismatch` to skip a mismatch repair only if you accept the crash risk.
 
 To uninstall or cleanly reset Tide later (interactive choices, `--dry-run`, `--all`, or `--packages`):
 
