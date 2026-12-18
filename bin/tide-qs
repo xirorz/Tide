@@ -1,8 +1,38 @@
 #!/usr/bin/env bash
 # Preserve the process name used by Tide's restart and session handlers.
-source "$(dirname "$(readlink -f "$0")")/../install/qt.sh" || exit 1
+root=$(dirname "$(dirname "$(readlink -f "$0")")")
+source "$root/install/qt.sh" || exit 1
+
+# A transient user unit works after a git pull, without reinstalling Tide.
+# The next login recreates it when the user manager has exited.
+watch_updates() {
+    systemctl --user is-active --quiet tide-qt-repair.path 2>/dev/null && return 0
+    systemd-run --user --quiet --unit=tide-qt-repair \
+        --path-property=PathChanged=/var/lib/pacman/local \
+        --property=Nice=10 --property=NoNewPrivileges=yes --property=RuntimeMaxSec=45min \
+        --setenv="PATH=$PATH" /usr/bin/bash "$HOME/.config/Tide/install/rebuild-quickshell.sh" --after-update
+}
+
+if [[ $# == 1 && $1 == --watch-updates ]]; then
+    watch_updates
+    exit $?
+fi
+
 qs_bin=qs
-if [[ -x $tide_qs_local ]]; then
+if [[ $# == 2 && $1 == -p ]]; then
+    watch_updates || echo "Tide will check Qt at launch only." >&2
+    if select_qs && [[ $qt_runtime != "$qt_built" ]]; then
+        echo "Preparing Tide for Qt $qt_runtime. This can take several minutes." >&2
+        if ! timeout 45m bash "$root/install/rebuild-quickshell.sh" --login ||
+           ! select_qs || [[ $qt_runtime != "$qt_built" ]]; then
+            # Leave users a working desktop if the network or build is unavailable.
+            message="Qt repair failed. Trying the installed Quickshell, which may crash. See $tide_qs_dir/rebuild.log"
+            echo "$message" >&2
+            timeout 3 notify-send -u critical Tide "$message" 2>/dev/null || true
+        fi
+    fi
+elif [[ -x $tide_qs_local ]]; then
+    # IPC and diagnostic commands must never start or wait for a build.
     select_qs || echo "Tide could not inspect Quickshell. Trying qs from PATH." >&2
 fi
 exec -a qs "$qs_bin" "$@"

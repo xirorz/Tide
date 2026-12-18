@@ -302,6 +302,19 @@ EOF
         exit 0
     fi
 
+    # The package watcher is transient. Stop it before removing its script or build directory.
+    if (( DO_SHELL || DO_STATE || DO_REPO )); then
+        local qt_unit
+        for qt_unit in tide-qt-repair.path tide-qt-repair.service; do
+            if systemctl --user is-active --quiet "$qt_unit" 2>/dev/null; then
+                if ! run systemctl --user stop "$qt_unit"; then
+                    warn "failed to stop $qt_unit"
+                    FAILED=1
+                fi
+            fi
+        done
+    fi
+
     # 1. Undo Tide hooks while $TIDE still exists
     if [ "$DO_SHELL" = 1 ]; then
         step "Shell integration and user services"

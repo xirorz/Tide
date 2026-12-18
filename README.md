@@ -91,10 +91,27 @@ This can take several minutes. Tide verifies the result before saving it in
 `~/.local/state/tide/quickshell/`. Other shells keep their usual Quickshell.
 Tide prefers the regular `qs` again once its Qt versions match.
 
-After an update, run `./install.sh --check-qt` to check without installing anything.
-Rerun `./install.sh` to repair a mismatch. If verification or compilation fails,
-the installer stops before changing your desktop configuration. Use
-`--allow-qt-mismatch` to skip a mismatch repair only if you accept the crash risk.
+### After system updates
+
+When Tide starts, it asks systemd to watch the local pacman database for changes.
+After a package transaction finishes, Tide checks Qt again. If needed, it builds
+a replacement in the background without restarting your session. The next
+launch uses the verified build. Tide also checks at startup, so an update made
+while logged out can add several minutes to the next launch.
+
+Existing users can start the watcher after updating Tide with
+`~/.config/Tide/bin/tide-qs --watch-updates` or wait for the next login.
+Automatic repairs run as your user. Missing build tools are downloaded from
+the configured repositories over HTTPS, checked against pacman's hashes and
+signatures, and unpacked temporarily. A failed repair leaves the old build in
+place. At launch Tide then tries the installed `qs`, which may crash on a mismatch.
+
+Run `./install.sh --check-qt` to diagnose without installing anything. Check
+`~/.local/state/tide/quickshell/rebuild.log` for build errors or
+`journalctl --user -u tide-qt-repair.service` for watcher errors.
+Rerun `./install.sh` to install missing tools and retry. The installer stops on
+failure before changing desktop configuration. Its `--allow-qt-mismatch` flag
+skips repair for that installation only.
 
 To uninstall or cleanly reset Tide later (interactive choices, `--dry-run`, `--all`, or `--packages`):
 

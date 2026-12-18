@@ -41,3 +41,53 @@ LOCAL_QT=6.12.1
 ./install.sh --check-qt
 [[ $(launch) == "$HOME/bin/qs ipc list" ]]
 echo "Qt selection tests passed."
+
+# Simulate an update made while logged out. Block all real systemd, package
+# installation and git operations, and stand in for the compiler.
+for program in systemctl systemd-run sudo notify-send pacman git cmake; do
+    cat > "$HOME/bin/$program" <<'STUB'
+#!/bin/bash
+case ${0##*/} in
+    systemctl) exit 1 ;;
+    systemd-run) echo "$*" >> "$HOME/watch" ;;
+    sudo) touch "$HOME/privileged"; exit 1 ;;
+    notify-send) exit 0 ;;
+    pacman) [[ $1 == -T ]] ;;
+    git)
+        if [[ $1 == clone ]]; then
+            echo clone >> "$HOME/builds"
+            mkdir -p "${!#}"
+        elif [[ $3 == rev-parse ]]; then
+            echo 4f508be500dea6e5732cc3d50382a0048b17e7b1
+        fi ;;
+    cmake)
+        if [[ $1 == --build ]]; then
+            mkdir -p "$2/src"
+            cp "$HOME/bin/qs" "$2/src/quickshell"
+        fi ;;
+esac
+STUB
+    chmod +x "$HOME/bin/$program"
+done
+start() { bin/tide-qs -p "$HOME/.config/Tide/modes/dev/shell"; }
+SYSTEM_QT=6.12.0
+LOCAL_QT=6.11.0
+echo '# old build' >> "$tide_qs_local"
+cp "$tide_qs_local" "$HOME/previous"
+launch >/dev/null
+[[ ! -f $HOME/builds && ! -f $HOME/watch ]]
+# Bad output must not replace the old executable.
+start > "$HOME/start"
+cmp "$HOME/previous" "$tide_qs_local"
+grep -q 'PathChanged=/var/lib/pacman/local' "$HOME/watch"
+grep -q 'did not verify' "$tide_qs_dir/rebuild.log"
+LOCAL_QT=6.12.1
+mv "$tide_qs_local" "$HOME/stale"
+start > "$HOME/first" &
+pid=$!
+start > "$HOME/second"
+wait "$pid"
+grep -Fq "$tide_qs_local" "$HOME/first"
+grep -Fq "$tide_qs_local" "$HOME/second"
+[[ $(wc -l < "$HOME/builds") == 2 && ! -f $HOME/privileged ]]
+echo "Qt automatic repair tests passed."
