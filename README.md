@@ -151,6 +151,12 @@ a replacement in the background without restarting your session. The next
 launch uses the verified build. Tide also checks at startup, so an update made
 while logged out can add several minutes to the next launch.
 
+If pacman or another rebuild is busy, Tide waits up to 15 seconds at login,
+then retries the repair in the background for up to 45 minutes. Tide tries
+the available Quickshell immediately after that wait. If Qt still mismatches,
+Quickshell may crash. The next launch picks up a verified replacement.
+The 15-second limit applies to waiting for locks, not to compilation.
+
 Existing users can start the watcher after updating Tide with
 `~/.config/Tide/bin/tide-qs --watch-updates` or wait for the next login.
 Automatic repairs run as your user. Missing build tools are downloaded from

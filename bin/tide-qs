@@ -13,6 +13,14 @@ watch_updates() {
         --setenv="PATH=$PATH" /usr/bin/bash "$HOME/.config/Tide/install/rebuild-quickshell.sh" --after-update
 }
 
+queue_repair() {
+    # Starting an already active watcher service joins the pending repair.
+    systemctl --user start --no-block tide-qt-repair.service 2>/dev/null && return 0
+    # Without a user manager, keep at most one detached retry per user.
+    nohup flock -n "$tide_qs_dir/retry.lock" timeout 45m bash \
+        "$root/install/rebuild-quickshell.sh" --after-update </dev/null >/dev/null 2>&1 &
+}
+
 if [[ $# == 1 && $1 == --watch-updates ]]; then
     watch_updates
     exit $?
@@ -23,7 +31,13 @@ if [[ $# == 2 && $1 == -p ]]; then
     watch_updates || echo "Tide will check Qt at launch only." >&2
     if select_qs && [[ $qt_runtime != "$qt_built" ]]; then
         echo "Preparing Tide for Qt $qt_runtime. This can take several minutes." >&2
-        if ! timeout 45m bash "$root/install/rebuild-quickshell.sh" --login ||
+        repair_status=0
+        timeout 45m bash "$root/install/rebuild-quickshell.sh" --login || repair_status=$?
+        if (( repair_status == 75 )); then
+            echo "Qt repair still busy after 15 seconds. Retrying in the background." >&2
+            queue_repair
+            select_qs || true
+        elif (( repair_status != 0 )) ||
            ! select_qs || [[ $qt_runtime != "$qt_built" ]]; then
             # Leave users a working desktop if the network or build is unavailable.
             message="Qt repair failed. Trying the installed Quickshell, which may crash. See $tide_qs_dir/rebuild.log"

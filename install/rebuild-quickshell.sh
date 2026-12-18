@@ -12,12 +12,25 @@ esac
 
 # A pacman transaction changes many files before releasing its lock.
 if [[ $mode == --after-update ]]; then sleep 2; fi
-if (( automatic )); then
-    while [[ -e /var/lib/pacman/db.lck ]]; do sleep 1; done
-fi
 mkdir -p "$tide_qs_dir"
 exec 9>"$tide_qs_dir/build.lock"
-flock 9
+if (( automatic )); then
+    # Share one login budget across pacman and any concurrent rebuild.
+    # The background service has its own 45-minute runtime limit.
+    deadline=$((SECONDS + 15))
+    while :; do
+        if [[ ! -e /var/lib/pacman/db.lck ]]; then
+            if flock -n -E 75 9; then break; else status=$?; fi
+            (( status == 75 )) || exit "$status"
+        fi
+        if [[ $mode == --login ]] && (( SECONDS >= deadline )); then
+            exit 75 # Temporary contention. Let the launcher queue a retry.
+        fi
+        sleep 1
+    done
+else
+    flock 9
+fi
 # Another installer or the update watcher may already have fixed this.
 select_qs || { echo "Cannot inspect Quickshell" >&2; exit 1; }
 if [[ $qt_runtime == "$qt_built" ]]; then exit 0; fi
