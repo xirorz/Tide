@@ -84,6 +84,13 @@ fonts, and colours (plus SilentSDDM if chosen). Files it replaces are kept next 
 them as `<file>.before-tide`. It's safe to run again; `./install.sh --dry-run` only
 shows what it would do. Then restart, pick Hyprland on the login screen and log in.
 
+The installer checks Quickshell's Qt build and runtime versions before replacing
+your desktop configuration. Run `./install.sh --check-qt` after a system update
+to repeat the check without installing anything. If the versions differ, update
+the full system and check again. You may need a Quickshell package rebuilt for
+your installed Qt. The installer stops on a mismatch even with `--yes`.
+Use `--allow-qt-mismatch` only if you accept the risk of crashes.
+
 To uninstall or cleanly reset Tide later (interactive choices, `--dry-run`, `--all`, or `--packages`):
 
 ```sh

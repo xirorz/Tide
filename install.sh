@@ -5,14 +5,18 @@
 #   ./install.sh --yes        no questions: only what Tide needs (choices skipped)
 #   ./install.sh --with-sddm  also install and configure SDDM + SilentSDDM login screen
 #   ./install.sh --dry-run    only say what it would do (combine with --yes)
+#   ./install.sh --check-qt   check Tide's Quickshell and Qt versions without installing
+#   ./install.sh --allow-qt-mismatch   accept a reported version mismatch during install
 # It's safe to run again: anything already there is left as it is. Files it replaces
 # are kept next to them as <file>.before-tide.
 set -euo pipefail
 
-DRY=0 YES=0 WITH_SDDM=0 CONFIG_FAILED=0
+DRY=0 YES=0 WITH_SDDM=0 CONFIG_FAILED=0 CHECK_QT=0 ALLOW_QT_MISMATCH=0
 for a in "$@"; do
     case $a in
         --dry-run) DRY=1 ;;
+        --check-qt) CHECK_QT=1 ;;
+        --allow-qt-mismatch) ALLOW_QT_MISMATCH=1 ;;
         --yes|-y) YES=1 ;;
         --with-sddm) WITH_SDDM=1 ;;
     esac
@@ -80,6 +84,43 @@ install_user_file() {  # safely install $1 -> $2 without ever writing through a 
         fi
     fi
 }
+
+# Use the same arguments as Hyprland so path-specific qs wrappers select
+# the right build. Both versions come from the executable, not package names.
+check_qt() {
+    local info runtime built line
+    local pattern='^Qt:[[:space:]]+([0-9]+\.[0-9]+\.[0-9]+)[[:space:]]+\(built against ([0-9]+\.[0-9]+\.[0-9]+)\)'
+    if ! info=$(LC_ALL=C qs -p "$TIDE/modes/dev/shell" --version -v 2>&1); then
+        echo "Cannot run Quickshell (qs). Check your installation and PATH." >&2
+        echo "$info" >&2
+        return 1
+    fi
+    while IFS= read -r line; do
+        if [[ $line =~ $pattern ]]; then
+            runtime=${BASH_REMATCH[1]}
+            built=${BASH_REMATCH[2]}
+            if [[ $runtime == "$built" ]]; then
+                say "Quickshell and Qt match ($runtime)."
+                return 0
+            fi
+            echo "Quickshell was built for Qt $built but loads Qt $runtime. Tide may crash." >&2
+            echo "Update the full system. If the mismatch remains, use a Quickshell build for Qt $runtime." >&2
+            echo "Run ./install.sh --check-qt again before installing." >&2
+            if (( ALLOW_QT_MISMATCH && ! CHECK_QT )); then
+                say "Continuing at your request despite the Qt mismatch."
+                return 0
+            fi
+            return 1
+        fi
+    done <<< "$info"
+    echo "Could not verify the Qt versions. Check qs -p \"$TIDE/modes/dev/shell\" --version -v." >&2
+    return 1
+}
+
+if (( CHECK_QT )); then
+    check_qt
+    exit 0
+fi
 
 # ---- the system ----
 step "Checking this PC"
@@ -155,17 +196,6 @@ if ls /sys/class/power_supply/BAT* >/dev/null 2>&1; then
     else
         EXTRA+=(power-profiles-daemon); say "Laptop: battery found, power modes set up"
     fi
-fi
-
-# ---- where Tide lives: ~/.config/Tide ----
-step "Placing Tide in ~/.config/Tide"
-if [ "$(readlink -f "$TIDE" 2>/dev/null)" = "$HERE" ]; then
-    say "already there"
-else
-    if [ -e "$TIDE" ] || [ -L "$TIDE" ]; then run mv "$TIDE" "$TIDE.before-tide-$(date +%Y%m%d-%H%M%S)"; say "moved the old ~/.config/Tide aside"; fi
-    run mkdir -p "$HOME/.config"
-    run ln -s "$HERE" "$TIDE"
-    say "linked $TIDE → $HERE"
 fi
 
 # ---- packages ----
@@ -250,6 +280,25 @@ else
             paru) run paru -S --needed --review "${MISSING[@]}" ;;
         esac
     fi
+fi
+
+# Check after package installation, before replacing any existing Tide setup.
+step "Quickshell and Qt"
+if (( DRY )) && ! command -v qs >/dev/null; then
+    say "would check Qt compatibility after installing Quickshell"
+else
+    check_qt
+fi
+
+# ---- where Tide lives: ~/.config/Tide ----
+step "Placing Tide in ~/.config/Tide"
+if [ "$(readlink -f "$TIDE" 2>/dev/null)" = "$HERE" ]; then
+    say "already there"
+else
+    if [ -e "$TIDE" ] || [ -L "$TIDE" ]; then run mv "$TIDE" "$TIDE.before-tide-$(date +%Y%m%d-%H%M%S)"; say "moved the old ~/.config/Tide aside"; fi
+    run mkdir -p "$HOME/.config"
+    run ln -s "$HERE" "$TIDE"
+    say "linked $TIDE → $HERE"
 fi
 
 # ---- Hyprland: the loader points at Tide ----
