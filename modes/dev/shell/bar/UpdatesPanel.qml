@@ -74,9 +74,12 @@ Item {
                 spacing: Theme.s(3)
                 Text {
                     text: up.phase === "busy" ? (Updates.runAction === "uninstall" ? "Uninstalling" : "Updating")
-                        : up.phase === "done" ? (Updates.failed ? (Updates.runAction === "uninstall" ? "Uninstall stopped" : "Update stopped") : (Updates.runAction === "uninstall" ? "Uninstalled" : "Up to date"))
-                        : Updates.count === 0 ? (Updates.checking ? "Checking…" : Updates.listed > 0 ? "Up to date · " + Updates.listed + " held back" : "Up to date")
-                        : Updates.count + (Updates.count === 1 ? " update ready" : " updates ready")
+                        : up.phase === "done" ? (Updates.failed ? (Updates.runAction === "uninstall" ? "Uninstall stopped" : "Update stopped") : (Updates.runAction === "uninstall" ? "Uninstalled" : "Packages updated"))
+                        : TideUpdate.installing ? "Updating Tide…"
+                        : Updates.availableCount === 0 ? ((Updates.checking || TideUpdate.checking) ? "Checking…"
+                            : Updates.listed > 0 ? Updates.listed + " held back"
+                            : ["manual", "error"].includes(TideUpdate.status.state) ? "Packages up to date" : "Up to date")
+                        : Updates.availableCount + (Updates.availableCount === 1 ? " update ready" : " updates ready")
                     color: Theme.text
                     font.family: Theme.sans; font.pixelSize: Theme.type.h2[0]; font.weight: Theme.type.h2[1]
                 }
@@ -85,8 +88,9 @@ Item {
                         up.now;
                         if (up.phase === "busy") return Updates.waiting ? "Waiting for you in the terminal" : "Running in the terminal";
                         if (up.phase === "done") return "Checked just now";
+                        if (TideUpdate.installing) return "Applying the selected version";
                         const size = Updates.mb(Updates.totalMb);
-                        const when = Updates.checking ? "checking now" : "checked " + Updates.ago(Updates.checkedAt);
+                        const when = (Updates.checking || TideUpdate.checking) ? "checking now" : "checked " + Updates.ago(Updates.checkedAt);
                         return Updates.count > 0 && size !== "" ? size + " to download · " + when : (Updates.checkedAt ? when.charAt(0).toUpperCase() + when.slice(1) : "Not checked yet");
                     }
                     color: up.phase === "busy" && Updates.waiting ? Theme.warning : Theme.muted
@@ -105,7 +109,7 @@ Item {
                     anchors.centerIn: parent
                     path: Icons.pRestart; size: Theme.s(14); color: Theme.text
                     RotationAnimation on rotation {
-                        running: Updates.checking && !Theme.reduceMotion
+                        running: (Updates.checking || TideUpdate.checking) && !Theme.reduceMotion
                         from: 0; to: 360; duration: 900; loops: Animation.Infinite
                         onRunningChanged: if (!running) recheckIcon.rotation = 0
                     }
@@ -161,7 +165,7 @@ Item {
                 id: flick
                 Layout.fillWidth: true
                 Layout.preferredHeight: Math.min(Theme.s(470), groupsCol.implicitHeight)
-                visible: Updates.listed > 0 || Updates.recent.length > 0
+                Layout.minimumHeight: Theme.s(64)
                 contentHeight: groupsCol.implicitHeight
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
@@ -170,6 +174,57 @@ Item {
                     id: groupsCol
                     width: flick.width
                     spacing: Theme.s(10)
+
+                    // The shell is updated separately from system packages.
+                    Rectangle {
+                        id: tideRow
+                        width: groupsCol.width
+                        height: Theme.s(64)
+                        radius: Theme.s(14)
+                        color: Theme.tile
+                        readonly property var info: TideUpdate.status
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: Theme.s(12); anchors.rightMargin: Theme.s(12)
+                            spacing: Theme.s(8)
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: Theme.s(3)
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: "Tide" + (tideRow.info.head ? "  " + tideRow.info.head.slice(0, 7) : "")
+                                        + (tideRow.info.target ? " → " + tideRow.info.target.slice(0, 7) : "")
+                                    font.family: Theme.sans; font.pixelSize: Theme.s(14); font.weight: Font.DemiBold
+                                    color: Theme.text; elide: Text.ElideRight
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    textFormat: Text.PlainText
+                                    text: TideUpdate.checking ? "Checking Tide…" : tideRow.info.message
+                                    color: tideRow.info.state === "error" ? Theme.warning : Theme.muted
+                                    font.family: Theme.sans; font.pixelSize: Theme.s(12)
+                                    elide: Text.ElideRight
+                                }
+                            }
+                            HoverButton {
+                                implicitWidth: tideLabel.implicitWidth + Theme.s(20)
+                                implicitHeight: Theme.s(31)
+                                hoverFill: false
+                                enabled: !TideUpdate.installing && !TideUpdate.checking && !Updates.dryRun
+                                opacity: enabled ? 1 : 0.65
+                                color: TideUpdate.available ? (hovered ? Qt.lighter(Theme.accent, 1.12) : Theme.accent)
+                                    : Theme.white(hovered ? 0.14 : 0.08)
+                                onClicked: TideUpdate.available ? TideUpdate.install() : TideUpdate.check()
+                                Text {
+                                    id: tideLabel
+                                    anchors.centerIn: parent
+                                    text: TideUpdate.installing ? "Updating…" : TideUpdate.available ? "Update Tide" : "Check"
+                                    font.family: Theme.sans; font.pixelSize: Theme.s(12); font.weight: Font.DemiBold
+                                    color: TideUpdate.available ? Theme.ink : Theme.text
+                                }
+                            }
+                        }
+                    }
                     Repeater {
                         model: up.groupDefs.filter(g => Updates.included(g.key) && Updates.groups[g.key].length > 0)
                         delegate: ClippingRectangle {
@@ -420,7 +475,7 @@ Item {
             HoverButton {
                 Layout.fillWidth: true
                 implicitHeight: Theme.s(44); radius: Theme.s(14)
-                enabled: Updates.count > 0
+                enabled: Updates.count > 0 && !TideUpdate.installing
                 opacity: enabled ? 1 : 0.5
                 hoverFill: false
                 color: hovered ? Qt.lighter(Theme.accent, 1.12) : Theme.accent
@@ -431,7 +486,7 @@ Item {
                     Icon { anchors.verticalCenter: parent.verticalCenter; path: Icons.updates; stroke: 2; color: Theme.ink }
                     Text {
                         anchors.verticalCenter: parent.verticalCenter
-                        text: Updates.count === 0 ? "Nothing to update" : "Update " + Updates.count + (Updates.count === 1 ? " package" : " packages")
+                        text: Updates.count === 0 ? "No package updates" : "Update " + Updates.count + (Updates.count === 1 ? " package" : " packages")
                         color: Theme.ink; font.family: Theme.sans; font.pointSize: Theme.sf(10.125); font.weight: Font.Bold
                     }
                 }

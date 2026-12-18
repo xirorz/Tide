@@ -126,6 +126,28 @@ Tide lives in `~/.config/Tide` (the installer links it there if you cloned it
 elsewhere). Your own settings are made on first use and stay out of the repo; extras
 only your PC needs (its hardware, apps, startup programs) go in `hypr/local.lua`.
 
+## Update Tide
+
+Open **Updates** in the tray. Tide checks the public `main` branch on the
+same schedule as package updates. Use **Check** in the Tide row to refresh
+it separately. When a new version is ready, review the commit IDs and latest
+change, then click **Update Tide**. This updates Tide only. The package update
+button does not install Tide. Quickshell may reload during the update. Log out
+and back in to pick up all changes.
+
+For an older installation without the Tide row, run these commands once in a
+clean clone of the official repository on `main`, then log out and back in.
+
+```sh
+git -C "$HOME/.config/Tide" fetch origin main &&
+git -C "$HOME/.config/Tide" merge --ff-only --no-autostash --no-overwrite-ignore FETCH_HEAD
+```
+
+The panel requires a Git clone of the official repository. It leaves tracked
+edits, custom branches, forks and diverged histories for manual review. It
+never resets or stashes your work. If an incoming file conflicts with a
+local file, review it in Git before continuing.
+
 ## Credits
 
 - Login screen theme: [SilentSDDM](https://github.com/uiriansan/SilentSDDM) by uiriansan (GPL-3.0), installed from its own AUR package (`sddm-silent-theme`); Tide ships none of its files and only writes its own settings file next to the theme

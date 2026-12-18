@@ -54,6 +54,7 @@ Singleton {
         return (key !== "aur" || includeAur) && (key !== "flatpak" || includeFlatpak);
     }
     readonly property int count: ["system", "apps", "aur", "flatpak"].reduce((s, k) => s + (included(k) ? groups[k].filter(r => !isHeld(r)).length : 0), 0)
+    readonly property int availableCount: count + (TideUpdate.available ? 1 : 0)
     readonly property real totalMb: ["system", "apps", "aur", "flatpak"].reduce((s, k) => s + (included(k) ? groups[k].reduce((a, r) => a + (isHeld(r) ? 0 : r.mb), 0) : 0), 0)
 
     function mb(n) {
@@ -71,7 +72,9 @@ Singleton {
     }
 
     function check() {
-        if (phase === "busy" || checker.running) return;
+        if (phase === "busy" || TideUpdate.installing) return;
+        TideUpdate.check();
+        if (checker.running) return;
         root.checking = true;
         checker.running = true;
     }
@@ -131,7 +134,7 @@ Singleton {
 
     signal started()
     function launchRun(opts) {
-        if (phase === "busy") return;
+        if (phase === "busy" || TideUpdate.installing) return;
         const og = opts && opts.group ? opts.group : "";
         const ot = opts && opts.target ? opts.target : "";
         const tl = opts && opts.label ? opts.label : "";
@@ -449,6 +452,6 @@ Singleton {
         target: "updates"
         function dryRun(on: bool): void { root.dryRun = on; }
         function check(): void { root.check(); }
-        function state(): string { return root.phase + " " + root.pct + "% " + root.stage + " · " + root.current + (root.waiting ? " · waiting" : "") + " · count " + root.count; }
+        function state(): string { return root.phase + " " + root.pct + "% " + root.stage + " · " + root.current + (root.waiting ? " · waiting" : "") + " · count " + root.availableCount + " · Tide " + TideUpdate.status.state; }
     }
 }

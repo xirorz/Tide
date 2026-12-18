@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""Check the public Tide checkout, or install exactly the reviewed fast-forward."""
+import argparse
+import fcntl
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+UPSTREAM = "https://github.com/xirorz/Tide.git"
+ORIGINS = {UPSTREAM, UPSTREAM.removesuffix(".git"), "git@github.com:xirorz/Tide.git",
+           "ssh://git@github.com/xirorz/Tide.git"}
+STATE = Path(os.environ.get("XDG_RUNTIME_DIR") or Path.home() / ".cache") / "tide-updates"
+
+
+def git(*args, timeout=15):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0", LC_ALL="C")
+    result = subprocess.run(
+        ["git", "-c", "credential.helper=", "-c", "http.followRedirects=false", *args],
+        cwd=ROOT, env=env, stdin=subprocess.DEVNULL, capture_output=True,
+        check=True, timeout=timeout)
+    return result.stdout.decode(errors="replace").strip()
+
+
+def inspect_checkout():
+    if not (ROOT / ".git").exists() or Path(git("rev-parse", "--show-toplevel")).resolve() != ROOT:
+        return {"state": "manual", "message": "A Git installation is required"}
+    head = git("rev-parse", "HEAD")
+    status = {"state": "manual", "head": head}
+    if git("branch", "--show-current") != "main":
+        return dict(status, message="Switch to main to update Tide")
+    if ("origin" not in git("remote").splitlines() or git("remote", "get-url", "origin") not in ORIGINS
+            or git("ls-remote", "--get-url", UPSTREAM) != UPSTREAM):
+        return dict(status, message="Custom repository · update manually")
+    if git("status", "--porcelain", "--untracked-files=no", "--ignore-submodules=none"):
+        return dict(status, message="Local edits · update manually")
+    gitdir = Path(git("rev-parse", "--absolute-git-dir"))
+    if any((gitdir / name).exists() for name in
+           ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-apply", "rebase-merge", "sequencer")):
+        return dict(status, message="Finish the current Git operation first")
+    return {"head": head}
+
+
+def update(expected):
+    status = inspect_checkout()
+    if "state" in status:
+        return status
+    head = status["head"]
+    # Fetch the public branch via HTTPS even for SSH clones. No keys or prompts.
+    try:
+        git("fetch", "--quiet", "--no-tags", "--no-recurse-submodules",
+            "--no-write-fetch-head", "--no-auto-maintenance", UPSTREAM,
+            "refs/heads/main:refs/remotes/origin/main", timeout=60)
+    except subprocess.SubprocessError:
+        return dict(status, state="error", message="Could not fetch public main · try again")
+    target = git("rev-parse", "refs/remotes/origin/main")
+    if target == head:
+        return dict(status, state="current", message="Up to date")
+    try:
+        git("merge-base", "--is-ancestor", head, target)
+    except subprocess.CalledProcessError:
+        return dict(status, state="manual", message="Local history differs · update manually")
+    if not expected:
+        return dict(status, state="available", target=target,
+                    message=git("log", "-1", "--format=%s", target)[:160])
+    if list(expected) != [head, target] or inspect_checkout() != status:
+        return dict(state="error", message="Version changed · check again")
+    try:
+        # Protect untracked files, including ignored settings and private add-ons.
+        # Do not interrupt a checkout halfway through a QML reload.
+        git("merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore",
+            "--no-edit", target, timeout=None)
+    except subprocess.CalledProcessError:
+        return dict(state="error", message="Git blocked the update · check local files")
+    if git("rev-parse", "HEAD") != target:
+        return dict(state="error", message="Could not verify the update · check again")
+    return dict(state="installed", head=target, message="Installed · log in again for all changes")
+
+
+def publish(result):
+    # A detached install can outlive the QML objects that requested it.
+    result["time"] = int(time.time() * 1000)
+    with tempfile.NamedTemporaryFile(mode="w", dir=STATE, delete=False) as f:
+        json.dump(result, f)
+    os.replace(f.name, STATE / "tide.json")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--install", nargs=2, metavar=("HEAD", "TARGET"))
+    args = parser.parse_args()
+    STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (STATE / "tide.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if args.install:
+            publish({"state": "installing", "message": "Updating Tide…"})
+        try:
+            result = update(args.install)
+        except (OSError, subprocess.SubprocessError):
+            result = dict(state="error", message="Could not read the Tide checkout")
+        if args.install:
+            publish(result)
+        print(json.dumps(result))
+        return int(result["state"] == "error")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
