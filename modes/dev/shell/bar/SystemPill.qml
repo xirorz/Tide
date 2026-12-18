@@ -37,9 +37,10 @@ Pill {
         TapHandler { onTapped: IslandState.open("resources", "") }
 
         // hover card: 200px panel, 32px under the rings
-        Item {
+        SpringPopup {
             id: tip
-            visible: hover.hovered
+            presented: hover.hovered
+            transformOrigin: Item.Top
             width: Theme.s(200)
             height: tipCol.implicitHeight + Theme.s(24)
             x: (res.width - width) / 2

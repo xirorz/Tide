@@ -19,24 +19,22 @@ Item {
     width: Theme.s(470)
     height: Math.min(maxHeight, col.implicitHeight + Theme.s(32))
 
-    // panel drop (motion sheet), the same as the control center
-    visible: opacity > 0
-    opacity: 0
+    // Retract toward the updates count, preserving momentum on a quick reopen.
+    PanelReveal { id: reveal; open: up.open }
+    visible: open || reveal.position > 0
+    enabled: open
+    opacity: reveal.position
     transformOrigin: Item.TopRight
-    transform: Translate { id: dropShift; y: 0 }
-    ParallelAnimation {
-        id: dropIn
-        NumberAnimation { target: up; property: "opacity"; from: 0; to: 1; duration: Theme.reduceMotion ? 150 : Theme.durDrop; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.standard }
-        NumberAnimation { target: dropShift; property: "y"; from: Theme.reduceMotion ? 0 : -8; to: 0; duration: Theme.durDrop; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.standard }
-        NumberAnimation { target: up; property: "scale"; from: Theme.reduceMotion ? 1 : 0.98; to: 1; duration: Theme.durDrop; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.standard }
-    }
-    NumberAnimation { id: dropOut; target: up; property: "opacity"; to: 0; duration: Theme.durHide; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.standard }
+    scale: reveal.panelScale
+    transform: Translate { y: reveal.offsetY }
     focus: open
     Keys.onEscapePressed: up.closeRequested()
     onOpenChanged: {
-        if (open) { up.now = Date.now(); dropOut.stop(); dropIn.restart(); forceActiveFocus(); } else { dropIn.stop(); dropOut.restart(); }
+        if (!open) return;
+        up.now = Date.now();
+        forceActiveFocus();
         // a list older than 10 minutes is checked again on open
-        if (open && Updates.phase === "list" && Date.now() / 1000 - Updates.checkedAt > 600) Updates.check();
+        if (Updates.phase === "list" && up.now / 1000 - Updates.checkedAt > 600) Updates.check();
     }
 
     // the terminal needs the keyboard: the panel steps aside (the bar's percent brings it back)

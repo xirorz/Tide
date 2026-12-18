@@ -121,7 +121,9 @@ Singleton {
         appliedByMonitor = next;
         const r = [f.path].concat(recent.filter(x => x !== f.path)).slice(0, 24);
         recent = r;
-        Quickshell.execDetached(["bash", Quickshell.shellDir + "/scripts/wallpaper-apply.sh", f.path, outputs, transition, rgb ? "1" : "0", colors === false ? "0" : "1"]);
+        Quickshell.execDetached(["bash", Quickshell.shellDir + "/scripts/wallpaper-apply.sh", f.path, outputs,
+            Theme.reduceMotion ? "none" : transition, rgb ? "1" : "0", colors === false ? "0" : "1",
+            String(Theme.durWallpaper / 1000)]);
     }
 
     IpcHandler {

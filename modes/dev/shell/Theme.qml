@@ -114,13 +114,21 @@ Singleton {
     readonly property var islandSpring: [0.2, 0.9, 0.3, 1.05, 1, 1]
     // timings (ms), divided by Settings → Appearance → Animation speed (1 = the sheet)
     readonly property real motionSpeed: Math.max(0.25, opt("motionSpeed", 1))
-    readonly property int durMorph: Math.round(420 / motionSpeed)        // island: width, height, radius together
+    function panelStep(seconds, opening) {
+        return Math.min(seconds, 0.032) * motionSpeed * (opening ? 1 : 2);
+    }
+    readonly property int durMorph: Math.round(300 / motionSpeed)        // island: width, height, radius together
     readonly property int durReveal: Math.round(300 / motionSpeed)       // content fades in + rises 6px ...
     readonly property int delayReveal: Math.round(120 / motionSpeed)     // ... after the shape has started to settle
     readonly property int durHide: Math.round(150 / motionSpeed)         // content fades out before the shape shrinks
-    readonly property int durDrop: Math.round(260 / motionSpeed)         // panels: fade + 8px drop + 98% -> 100%
+    readonly property int durIslandHide: Math.round(90 / motionSpeed)    // island content clears quickly as shape begins morphing
+    readonly property int delayIslandReveal: Math.round(65 / motionSpeed) // panel content starts fading in once island clears rest size
+    readonly property int durIslandReveal: Math.round(235 / motionSpeed)  // island panel reveal
+    readonly property int delayPillReveal: Math.round(65 / motionSpeed)  // pill content returns once shrink approaches rest pill
+    readonly property int durPillReveal: Math.round(140 / motionSpeed)    // pill content fade-in
+    readonly property int durDrop: Math.round(300 / motionSpeed)         // nominal opening time for panels
     readonly property int durHover: Math.round(180 / motionSpeed)        // hovers and selection
-    readonly property int durWallpaper: Math.round(600 / motionSpeed)    // wallpaper change
+    readonly property int durWallpaper: Math.round(300 / motionSpeed)    // wallpaper change
     readonly property int durAccent: Math.round(500 / motionSpeed)       // accent crossfade
     // Reduced motion (Appearance): morphs and drops become 150ms fades, no hover
     // lifts, loops hold still; the recording dot keeps pulsing (it's a warning)

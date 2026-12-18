@@ -46,7 +46,7 @@ Row {
             }
         }
     }
-    Text {
+    GlassLabel {
         anchors.verticalCenter: parent.verticalCenter
         text: Math.round(lb.level * 100) + "%"
         color: Theme.text

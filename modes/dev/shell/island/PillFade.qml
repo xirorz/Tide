@@ -1,25 +1,40 @@
 import QtQuick
 import ".."
 
-// What one of the island's pills shows (the clock, recording, a timed mode): goes out
-// at once (150ms) when the island changes, and comes in only after the shape has moved (durHide + delayReveal, then 300ms), so two never show together.
-// The timing is picked when the change happens; animations on the item's own opacity
-// kept the previous state's timing and ghosted.
+// What one of the island's pills shows (the clock, recording, a timed mode): dissolves
+// crisply as the shape starts moving, and settles back in once the pill reaches rest size.
 Item {
     id: f
     property Item target: parent
     property bool on: false
     visible: false
-    Component.onCompleted: target.opacity = on ? 1 : 0
+    property bool ready: false
+    property bool resuming: false
+    Component.onCompleted: {
+        target.opacity = on ? 1 : 0;
+        target.scale = 1;
+        ready = true;
+    }
     onOnChanged: {
+        if (!ready) return;
         fadeIn.stop(); fadeOut.stop();
-        if (on) fadeIn.start(); else fadeOut.start();
+        if (on) {
+            resuming = target.opacity > 0;
+            if (!resuming) target.scale = Theme.reduceMotion ? 1 : 0.96;
+            fadeIn.start();
+        } else fadeOut.start();
     }
     SequentialAnimation {
         id: fadeIn
-        PropertyAction { target: f.target; property: "opacity"; value: 0 }
-        PauseAnimation { duration: Theme.reduceMotion ? 0 : Theme.durHide + Theme.delayReveal }
-        NumberAnimation { target: f.target; property: "opacity"; to: 1; duration: Theme.reduceMotion ? 150 : Theme.durReveal; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.standard }
+        PauseAnimation { duration: Theme.reduceMotion || f.resuming ? 0 : Theme.delayPillReveal }
+        ParallelAnimation {
+            NumberAnimation { target: f.target; property: "opacity"; to: 1; duration: Theme.reduceMotion ? 120 : Theme.durPillReveal; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.standard }
+            NumberAnimation { target: f.target; property: "scale"; to: 1; duration: Theme.reduceMotion ? 0 : Theme.durPillReveal; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.standard }
+        }
     }
-    NumberAnimation { id: fadeOut; target: f.target; property: "opacity"; to: 0; duration: Theme.reduceMotion ? 0 : Theme.durHide; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.standard }
+    ParallelAnimation {
+        id: fadeOut
+        NumberAnimation { target: f.target; property: "opacity"; to: 0; duration: Theme.reduceMotion ? 0 : Theme.durIslandHide; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.standard }
+        NumberAnimation { target: f.target; property: "scale"; to: Theme.reduceMotion ? 1 : 1.04; duration: Theme.reduceMotion ? 0 : Theme.durIslandHide; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.standard }
+    }
 }

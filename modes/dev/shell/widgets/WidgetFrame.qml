@@ -20,26 +20,29 @@ Item {
     readonly property real k: range ? Math.max(range[0], Math.min(range[1], s)) : 1
     readonly property bool resizable: sizes.length > 1 || range !== null || box !== null
     readonly property bool card: type !== "clock"
-    onSizeChanged: if (loader.item && !Theme.reduceMotion) reveal.restart()
+    onSizeChanged: if (loader.item && !Theme.reduceMotion) reveal.replay()
     readonly property real baseW: loader.item ? loader.item.implicitWidth : 0
     readonly property real baseH: loader.item ? loader.item.implicitHeight : 0
-    width: baseW * k
-    height: baseH * k
+    // Only stepped sizes animate. Free resizing must track the pointer.
+    SizeSpring {
+        id: resizeMotion
+        goal: Qt.vector3d(f.baseW, f.baseH, 0)
+        animate: f.sizes.length > 0
+    }
+    width: resizeMotion.current.x * k
+    height: resizeMotion.current.y * k
 
-    // the widget at its design size, scaled as a whole so it keeps its look at any size
     Item {
-        width: f.baseW; height: f.baseH
-        // stepping between sizes: the card morphs (Tide's spring, island timing) and the
-        // new layout fades in; drags of scale / box widgets follow the hand directly
-        Behavior on width { enabled: f.sizes.length > 0 && !Theme.reduceMotion; NumberAnimation { duration: Theme.durMorph; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.spring } }
-        Behavior on height { enabled: f.sizes.length > 0 && !Theme.reduceMotion; NumberAnimation { duration: Theme.durMorph; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.spring } }
+        width: resizeMotion.current.x
+        height: resizeMotion.current.y
         scale: f.k
         transformOrigin: Item.TopLeft
         Surface { visible: f.card; anchors.fill: parent; kind: "card"; glass: Widgets.cardGlass; radius: Theme.s(22); useShadowLayer: false }
         Loader {
             id: loader
             anchors.fill: parent
-            NumberAnimation on opacity { id: reveal; running: false; from: 0; to: 1; duration: Theme.durReveal; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.standard }
+            PanelReveal { id: reveal; open: true }
+            opacity: f.sizes.length ? reveal.position : 1
             // sized widgets read their layout from "size"
             onLoaded: {
                 if (f.sizes.length && item.size !== undefined) item.size = Qt.binding(() => f.size);

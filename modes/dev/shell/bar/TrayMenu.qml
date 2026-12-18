@@ -9,13 +9,15 @@ import "../components"
 // under the icon with the entries, separators, check marks and radio dots. A submenu
 // opens in place with a back row. It's one of the bar's panels (bar.trayOpen), so a
 // click outside or Escape closes it like the others.
-Item {
+SpringPopup {
     id: tm
     property var anchorItem: null
     signal closeRequested()
     property var stack: []                  // the menus opened so far: the last is shown
     readonly property var current: stack.length ? stack[stack.length - 1] : null
-    visible: false
+    presented: false
+    transformOrigin: Item.Top
+    onDismissed: stack = []
     width: Theme.s(260)
     height: list.implicitHeight + Theme.s(12)
 
@@ -26,21 +28,37 @@ Item {
         // right edge kept on screen: the tray sits at the right end of the bar
         x = Math.max(Theme.s(8), Math.min(p.x + item.width / 2 - width / 2, parent.width - width - Theme.s(8)));
         y = p.y;
+        pending = null;
         stack = [menu];
-        visible = true;
+        presented = true;
         keys.forceActiveFocus();
         return true;
     }
     function close() {
-        if (!visible && stack.length === 0) return;
-        visible = false;
-        stack = [];
+        if (!presented) return;
+        presented = false;
+        pending = null;
+        if (!progress) stack = [];
         anchorItem = null;
         closeRequested();
     }
-    onVisibleChanged: if (!visible && (stack.length > 0 || anchorItem !== null)) { stack = []; anchorItem = null; }
-    function enter(entry) { stack = stack.concat([entry]); }
-    function back() { if (stack.length > 1) stack = stack.slice(0, -1); }
+    // Let the current submenu fade out before releasing its QsMenuOpener.
+    property var pending: null
+    function enter(entry) { pending = stack.concat([entry]); }
+    function back() {
+        if (pending) { pending = null; return; }
+        if (stack.length > 1) pending = stack.slice(0, -1);
+    }
+    PanelReveal {
+        id: pageMotion
+        open: tm.pending === null
+        onRunningChanged: if (!running && !open) Qt.callLater(swap)
+        function swap() {
+            if (running || !tm.presented || !tm.pending) return;
+            if (tm.pending[tm.pending.length - 1]) tm.stack = tm.pending;
+            tm.pending = null;
+        }
+    }
 
     // one opener per level: a submenu lives only while its parent menu is open, so the
     // levels above stay open while a submenu is shown
@@ -61,10 +79,13 @@ Item {
         id: keys
         anchors.fill: parent
         focus: true
-        Keys.onEscapePressed: tm.stack.length > 1 ? tm.back() : tm.close()
+        Keys.onEscapePressed: tm.pending || tm.stack.length > 1 ? tm.back() : tm.close()
     }
     Column {
         id: list
+        enabled: pageMotion.open
+        opacity: pageMotion.position
+        transform: Translate { x: -pageMotion.offsetY }
         x: Theme.s(6); y: Theme.s(6)
         width: parent.width - Theme.s(12)
 

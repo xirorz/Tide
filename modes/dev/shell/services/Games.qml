@@ -820,7 +820,7 @@ Singleton {
         installProc.command = steamArgs.concat(["install", installAsk.game.appid]).concat(acceptLicences ? ["--accept-licences"] : []);
         installProc.running = true;
     }
-    function cancelAsk() { installRetry.stop(); installAsk = null; installError = ""; }
+    function dismissInstallAsk() { installRetry.stop(); installAsk = null; installError = ""; }
     // Steam starting: the same question again (the size first, or the install itself)
     Timer { id: installRetry; interval: 3000; onTriggered: if (root.installAsk && !installProc.running) installProc.running = true }
     Process {

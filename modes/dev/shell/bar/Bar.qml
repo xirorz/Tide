@@ -90,7 +90,7 @@ Item {
         Pill {
             visible: bar.active !== null && bar.active.title !== ""
             padH: Theme.s(15)
-            Text {
+            GlassLabel {
                 Layout.maximumWidth: Theme.s(420)
                 elide: Text.ElideRight
                 text: bar.windowLabel

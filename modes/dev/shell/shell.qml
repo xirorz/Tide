@@ -64,9 +64,17 @@ ShellRoot {
             const pick = Quickshell.screens.filter(s => s.name === want);
             return pick.length > 0 ? pick : Quickshell.screens.slice(0, 1);
         }
-        WidgetLayer {
+        Scope {
+            id: widgetScreen
             required property var modelData
-            screen: modelData
+            // Wayland fixes the blur namespace when it creates the layer.
+            Variants {
+                model: [Widgets.cardGlass]
+                WidgetLayer {
+                    required property bool modelData
+                    screen: widgetScreen.modelData
+                }
+            }
         }
     }
 
@@ -98,15 +106,17 @@ ShellRoot {
     }
 
     // monitor identify badges (Settings → Monitors → Identify): click-through over every screen
+    PanelReveal { id: identify; open: IslandState.identifyMonitors }
     Variants {
-        model: IslandState.identifyMonitors ? Quickshell.screens : []
-        MonitorIdentifyOverlay {}
+        model: identify.open || identify.position > 0 ? Quickshell.screens : []
+        MonitorIdentifyOverlay { progress: identify.position }
     }
 
-    // the game launcher (Mod+G): full screen on the main monitor while open
+    // Keep the launcher loaded only until the closing spring reaches zero.
+    PanelReveal { id: gameReveal; open: Games.open }
     LazyLoader {
-        active: Games.open
-        GameLauncher {}
+        active: Games.open || gameReveal.position > 0
+        GameLauncher { progress: gameReveal.position }
     }
 
     // load the island's state (IPC + global shortcut), the recording service, and the

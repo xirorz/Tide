@@ -42,8 +42,9 @@ PanelWindow {
     }
 
     // ---------- edit mode: the gallery and the toggle ----------
-    Item {
-        visible: Widgets.editing && gallery.count > 0
+    SpringPopup {
+        transformOrigin: Item.Bottom
+        presented: Widgets.editing && gallery.count > 0
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: parent.bottom; anchors.bottomMargin: Theme.s(84)
         width: galleryRow.implicitWidth + Theme.s(24); height: Theme.s(108)

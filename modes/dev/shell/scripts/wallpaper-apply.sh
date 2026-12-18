@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Apply a wallpaper:
-#   wallpaper-apply.sh <file> <outputs: all | DP-1,HDMI-A-1> <transition: grow|fade|wipe> <rgb: 0|1> [colors: 1|0]
+#   wallpaper-apply.sh <file> <outputs: all | DP-1,HDMI-A-1> <transition: grow|fade|wipe> <rgb: 0|1> [colors: 1|0] [duration in seconds]
 # Images go through awww, videos through mpvpaper (looping). ~/.current.wall points at
 # it (a video's thumbnail stands in), matugen recolors from it, and with rgb=1 the
 # lights follow (using rgb-apply.sh and theme.json's rgbBrightness).
@@ -28,16 +28,16 @@ case "${name,,}" in
         ;;
     *)
         for m in $mons; do pkill -f "mpvpaper.* ${m}( |$)" 2>/dev/null || true; done
-        # motion sheet: 600ms ease-in-out; Grow starts from the cursor on the screen
+        # Grow starts from the cursor on the screen
         # it's on (awww counts from the bottom-left), the other screens grow from center
         cur=$(hyprctl cursorpos)
+        monitors=$(hyprctl monitors -j)
         for m in $mons; do
-            pos=center
-            if [[ "$transition" == grow ]]; then
-                pos=$(hyprctl monitors -j | python3 -I -c 'import json,sys
+            read -r fps pos < <(python3 -I -c 'import json,sys
 cx, cy = (float(v) for v in sys.argv[2].split(","))
 for mon in json.load(sys.stdin):
     if mon["name"] == sys.argv[1]:
+        fps = max(1, min(255, round(mon.get("refreshRate") or 60)))
         sc = float(mon.get("scale") or 1.0)
         pw, ph = int(mon["width"]), int(mon["height"])
         if int(mon.get("transform", 0)) % 2 == 1:
@@ -47,12 +47,15 @@ for mon in json.load(sys.stdin):
         if 0 <= lx < lw and 0 <= ly < lh:
             px = max(0, min(pw, int(lx * sc)))
             py = max(0, min(ph, int((lh - ly) * sc)))
-            print(f"{px},{py}")
+            print(fps, f"{px},{py}")
         else:
-            print("center")' "$m" "$cur")
-            fi
-            awww img "$file" -o "$m" -t "$transition" --transition-pos "$pos" --transition-duration 0.6 \
-                --transition-bezier 0.42,0,0.58,1 --transition-fps 60 --transition-step 255 -f Nearest &
+            print(fps, "center")
+        break
+else:
+    print(60, "center")' "$m" "$cur" <<< "$monitors") || { fps=60; pos=center; }
+            [[ "$transition" == grow ]] || pos=center
+            awww img "$file" -o "$m" -t "$transition" --transition-pos "$pos" --transition-duration "${6:-0.3}" \
+                --transition-bezier 0.22,1,0.36,1 --transition-fps "$fps" --transition-step 255 -f Nearest &
         done
         wait
         colors_from="$file"

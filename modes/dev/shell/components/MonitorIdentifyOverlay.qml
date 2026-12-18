@@ -10,6 +10,7 @@ import "../services"
 PanelWindow {
     id: ov
     required property var modelData
+    required property real progress
     screen: modelData
     anchors { top: true; bottom: true; left: true; right: true }
     exclusionMode: ExclusionMode.Ignore
@@ -35,29 +36,9 @@ PanelWindow {
         anchors.margins: Theme.s(44)
         width: row.implicitWidth + Theme.s(40)
         height: Math.max(Theme.s(84), row.implicitHeight + Theme.s(32))
-        opacity: 0
-        scale: Theme.reduceMotion ? 1 : 0.94
-
-        Component.onCompleted: enterAnim.restart()
-        ParallelAnimation {
-            id: enterAnim
-            NumberAnimation {
-                target: card
-                property: "opacity"
-                from: 0; to: 1
-                duration: Theme.reduceMotion ? 0 : Theme.durDrop
-                easing.type: Easing.BezierSpline
-                easing.bezierCurve: Theme.standard
-            }
-            NumberAnimation {
-                target: card
-                property: "scale"
-                from: Theme.reduceMotion ? 1 : 0.94; to: 1
-                duration: Theme.reduceMotion ? 0 : Theme.durDrop
-                easing.type: Easing.BezierSpline
-                easing.bezierCurve: Theme.standard
-            }
-        }
+        opacity: ov.progress
+        scale: Theme.reduceMotion ? 1 : 0.94 + 0.06 * ov.progress
+        transformOrigin: Item.BottomLeft
 
         Surface {
             id: bgSurface

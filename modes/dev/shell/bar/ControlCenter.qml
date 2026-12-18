@@ -24,24 +24,19 @@ Item {
     height: Math.min(col.implicitHeight + Theme.s(28), maxHeight)
     // the panel may grow down to 12px above the screen's bottom edge
     property real maxHeight: Theme.s(10000)
-    // panel drop (motion sheet): 260ms, fade + 8px drop + 98% -> 100%, from the
-    // top-right where the control cluster is; reduced motion: a 150ms fade
-    visible: opacity > 0
-    opacity: 0
+    // One spring for the entire panel, anchored at the control cluster.
+    // Reversing mid-flight keeps both the current pose and its velocity.
+    visible: open || reveal.position > 0
+    enabled: open
+    opacity: reveal.position
     transformOrigin: Item.TopRight
-    transform: Translate { id: dropShift; y: 0 }
-    ParallelAnimation {
-        id: dropIn
-        NumberAnimation { target: cc; property: "opacity"; from: 0; to: 1; duration: Theme.reduceMotion ? 150 : Theme.durDrop; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.standard }
-        NumberAnimation { target: dropShift; property: "y"; from: Theme.reduceMotion ? 0 : -8; to: 0; duration: Theme.durDrop; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.standard }
-        NumberAnimation { target: cc; property: "scale"; from: Theme.reduceMotion ? 1 : 0.98; to: 1; duration: Theme.durDrop; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.standard }
-    }
-    NumberAnimation { id: dropOut; target: cc; property: "opacity"; to: 0; duration: Theme.durHide; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.standard }
+    scale: reveal.panelScale
+    transform: Translate { y: reveal.offsetY }
+    PanelReveal { id: reveal; open: cc.open }
     focus: open
     Keys.onEscapePressed: cc.closeRequested()
 
     onOpenChanged: {
-        if (open) { dropOut.stop(); dropIn.restart(); } else { dropIn.stop(); dropOut.restart(); }
         if (open) {
             expand = "";
             netProc.running = true;
@@ -497,263 +492,280 @@ Item {
         }
 
         // ===== network list =====
-        Card {
-            visible: cc.expand === "net"
-            padding: Theme.s(8)
-            spacing: Theme.s(2)
+        Fold {
+            expanded: cc.expand === "net"
+            Card {
+                padding: Theme.s(8)
+                spacing: Theme.s(2)
 
-            ListRow {
-                rowHeight: Theme.s(46)
-                icon: Icons.ethernet
-                title: "Ethernet"
-                sub: cc.ethSub
-                trailing: cc.ethState === "connected" ? Icons.check : ""
-                trailingStroke: 2.2
-                trailingColor: Theme.text
-                onClicked: if (cc.ethDevice) cc.connectTo(["device", "connect", cc.ethDevice], "Ethernet")
-            }
-            SectionLabel { text: "Wi-Fi networks" }
-            Repeater {
-                model: cc.wifiRows
-                delegate: ColumnLayout {
-                    id: wrow
-                    required property var modelData
-                    readonly property bool connected: modelData.inUse
-                    readonly property bool asking: cc.pwFor === modelData.name
-                    Layout.fillWidth: true
-                    spacing: Theme.s(4)
-                    ListRow {
-                        rowHeight: Theme.s(42)
-                        icon: Icons.wifiArcs
-                        iconColor: wrow.connected ? Theme.text : Theme.muted
-                        title: wrow.modelData.name
-                        sub: wrow.connected ? "Connected" : cc.savedWifi[wrow.modelData.name] ? "Saved" : wrow.modelData.secure ? "Secured" : "Open"
-                        trailing: wrow.connected ? Icons.check : wrow.modelData.secure ? Icons.lock : Icons.chevronRight
-                        onClicked: cc.pickWifi(wrow.modelData)
-                    }
-                    // connected: Disconnect, or Forget (removes the saved password too)
-                    Row {
-                        visible: wrow.connected && cc.optsFor === wrow.modelData.name
-                        Layout.leftMargin: Theme.s(8)
-                        Layout.bottomMargin: Theme.s(4)
-                        spacing: Theme.s(8)
-                        SegmentButton { label: "Disconnect"; onClicked: cc.disconnectWifi() }
-                        SegmentButton { label: "Forget"; onClicked: cc.forgetWifi() }
-                    }
-                    // the password box: Enter connects; a wrong password says so here
-                    Rectangle {
-                        visible: wrow.asking
+                ListRow {
+                    rowHeight: Theme.s(46)
+                    icon: Icons.ethernet
+                    title: "Ethernet"
+                    sub: cc.ethSub
+                    trailing: cc.ethState === "connected" ? Icons.check : ""
+                    trailingStroke: 2.2
+                    trailingColor: Theme.text
+                    onClicked: if (cc.ethDevice) cc.connectTo(["device", "connect", cc.ethDevice], "Ethernet")
+                }
+                SectionLabel { text: "Wi-Fi networks" }
+                Repeater {
+                    model: cc.wifiRows
+                    delegate: ColumnLayout {
+                        id: wrow
+                        required property var modelData
+                        readonly property bool connected: modelData.inUse
+                        readonly property bool asking: cc.pwFor === modelData.name
                         Layout.fillWidth: true
-                        Layout.leftMargin: Theme.s(8); Layout.rightMargin: Theme.s(8)
-                        implicitHeight: Theme.s(36)
-                        radius: Math.min(Theme.s(18), Theme.s(10) * Theme.radiusScale)
-                        color: Qt.rgba(0, 0, 0, 0.3)
-                        border.width: 1
-                        border.color: cc.pwError ? Theme.red : pw.activeFocus ? Theme.accent : Theme.white(0.1)
-                        TextInput {
-                            id: pw
-                            anchors.fill: parent
-                            anchors.leftMargin: Theme.s(12); anchors.rightMargin: Theme.s(84)
-                            verticalAlignment: TextInput.AlignVCenter
-                            clip: true
-                            echoMode: TextInput.Password
-                            enabled: !cc.pwBusy
-                            color: Theme.text; font.family: Theme.mono; font.pixelSize: Theme.s(12)
-                            onVisibleChanged: if (visible) { text = ""; forceActiveFocus(); }
-                            onAccepted: cc.joinWifi(wrow.modelData, text)
-                            Keys.onEscapePressed: { cc.pwFor = ""; cc.forceActiveFocus(); }
-                            Text { visible: !pw.text; anchors.verticalCenter: parent.verticalCenter; text: "Password"; color: Theme.muted; font.family: Theme.sans; font.pixelSize: Theme.s(12) }
+                        spacing: Theme.s(4)
+                        ListRow {
+                            rowHeight: Theme.s(42)
+                            icon: Icons.wifiArcs
+                            iconColor: wrow.connected ? Theme.text : Theme.muted
+                            title: wrow.modelData.name
+                            sub: wrow.connected ? "Connected" : cc.savedWifi[wrow.modelData.name] ? "Saved" : wrow.modelData.secure ? "Secured" : "Open"
+                            trailing: wrow.connected ? Icons.check : wrow.modelData.secure ? Icons.lock : Icons.chevronRight
+                            onClicked: cc.pickWifi(wrow.modelData)
                         }
-                        HoverButton {
-                            anchors.right: parent.right; anchors.rightMargin: Theme.s(4)
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: Theme.s(74); height: Theme.s(28); radius: Theme.s(8)
-                            color: Theme.white(0.07)
-                            onClicked: cc.joinWifi(wrow.modelData, pw.text)
-                            T { anchors.centerIn: parent; text: cc.pwBusy ? "Joining…" : "Join"; px: Theme.s(11); color: Theme.text2 }
+                        // connected: Disconnect, or Forget (removes the saved password too)
+                        Fold {
+                            expanded: wrow.connected && cc.optsFor === wrow.modelData.name
+                            Row {
+                                Layout.leftMargin: Theme.s(8)
+                                Layout.bottomMargin: Theme.s(4)
+                                spacing: Theme.s(8)
+                                SegmentButton { label: "Disconnect"; onClicked: cc.disconnectWifi() }
+                                SegmentButton { label: "Forget"; onClicked: cc.forgetWifi() }
+                            }
                         }
-                    }
-                    T {
-                        visible: wrow.asking && cc.pwError !== ""
-                        Layout.leftMargin: Theme.s(10)
-                        text: cc.pwError
-                        px: Theme.s(11); color: Theme.red
+                        // the password box: Enter connects; a wrong password says so here
+                        Fold {
+                            expanded: wrow.asking
+                            Rectangle {
+                                Layout.fillWidth: true
+                                Layout.leftMargin: Theme.s(8); Layout.rightMargin: Theme.s(8)
+                                implicitHeight: Theme.s(36)
+                                radius: Math.min(Theme.s(18), Theme.s(10) * Theme.radiusScale)
+                                color: Qt.rgba(0, 0, 0, 0.3)
+                                border.width: 1
+                                border.color: cc.pwError ? Theme.red : pw.activeFocus ? Theme.accent : Theme.white(0.1)
+                                TextInput {
+                                    id: pw
+                                    anchors.fill: parent
+                                    anchors.leftMargin: Theme.s(12); anchors.rightMargin: Theme.s(84)
+                                    verticalAlignment: TextInput.AlignVCenter
+                                    clip: true
+                                    echoMode: TextInput.Password
+                                    enabled: !cc.pwBusy
+                                    color: Theme.text; font.family: Theme.mono; font.pixelSize: Theme.s(12)
+                                    readonly property bool promptOpen: wrow.asking && visible
+                                    onPromptOpenChanged: {
+                                        text = "";
+                                        if (promptOpen) Qt.callLater(function() { if (promptOpen && enabled) forceActiveFocus(); });
+                                    }
+                                    onAccepted: cc.joinWifi(wrow.modelData, text)
+                                    Keys.onEscapePressed: { cc.pwFor = ""; cc.forceActiveFocus(); }
+                                    Text { visible: !pw.text; anchors.verticalCenter: parent.verticalCenter; text: "Password"; color: Theme.muted; font.family: Theme.sans; font.pixelSize: Theme.s(12) }
+                                }
+                                HoverButton {
+                                    anchors.right: parent.right; anchors.rightMargin: Theme.s(4)
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: Theme.s(74); height: Theme.s(28); radius: Theme.s(8)
+                                    color: Theme.white(0.07)
+                                    onClicked: cc.joinWifi(wrow.modelData, pw.text)
+                                    T { anchors.centerIn: parent; text: cc.pwBusy ? "Joining…" : "Join"; px: Theme.s(11); color: Theme.text2 }
+                                }
+                            }
+                        }
+                        T {
+                            visible: wrow.asking && cc.pwError !== ""
+                            Layout.leftMargin: Theme.s(10)
+                            text: cc.pwError
+                            px: Theme.s(11); color: Theme.red
+                        }
                     }
                 }
-            }
-            T {
-                visible: cc.wifiRows.length === 0
-                Layout.leftMargin: Theme.s(8)
-                Layout.bottomMargin: Theme.s(4)
-                text: cc.wifiDevice ? "No networks found" : "No Wi-Fi adapter"
-                px: Theme.s(11); color: Theme.muted
+                T {
+                    visible: cc.wifiRows.length === 0
+                    Layout.leftMargin: Theme.s(8)
+                    Layout.bottomMargin: Theme.s(4)
+                    text: cc.wifiDevice ? "No networks found" : "No Wi-Fi adapter"
+                    px: Theme.s(11); color: Theme.muted
+                }
             }
         }
 
         // ===== bluetooth list =====
-        Card {
-            visible: cc.expand === "bt"
-            padding: Theme.s(8)
-            spacing: Theme.s(2)
+        Fold {
+            expanded: cc.expand === "bt"
+            Card {
+                padding: Theme.s(8)
+                spacing: Theme.s(2)
 
-            HoverButton {
-                Layout.fillWidth: true
-                implicitHeight: Theme.s(40)
-                radius: Theme.s(11)
-                onClicked: if (cc.adapter) cc.adapter.enabled = !cc.adapter.enabled
-                T { x: Theme.s(8); anchors.verticalCenter: parent.verticalCenter; text: "Bluetooth"; px: Theme.s(12.5); weight: Font.Medium }
-                Rectangle {
-                    anchors.right: parent.right
-                    anchors.rightMargin: Theme.s(8)
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: Theme.s(36); height: Theme.s(22); radius: Theme.s(11)
-                    color: cc.btOn ? Theme.text : Theme.white(0.18)
+                HoverButton {
+                    Layout.fillWidth: true
+                    implicitHeight: Theme.s(40)
+                    radius: Theme.s(11)
+                    onClicked: if (cc.adapter) cc.adapter.enabled = !cc.adapter.enabled
+                    T { x: Theme.s(8); anchors.verticalCenter: parent.verticalCenter; text: "Bluetooth"; px: Theme.s(12.5); weight: Font.Medium }
                     Rectangle {
-                        y: Theme.s(2)
-                        x: cc.btOn ? Theme.s(16) : Theme.s(2)
-                        width: Theme.s(18); height: Theme.s(18); radius: Theme.s(9)
-                        color: cc.btOn ? Theme.ink : Theme.text
-                    }
-                }
-            }
-            // a device asking for a code: confirm it, type it, or type it on the device
-            ColumnLayout {
-                id: btAsk
-                readonly property var q: BtAgent.ask
-                visible: cc.btOn && !!q
-                Layout.fillWidth: true
-                Layout.margins: Theme.s(8)
-                spacing: Theme.s(8)
-                T {
-                    Layout.fillWidth: true
-                    wrapMode: Text.WordWrap
-                    px: Theme.s(12)
-                    text: !btAsk.q ? "" : btAsk.q.kind === "confirm" ? "Does " + btAsk.q.device + " show this code?"
-                        : btAsk.q.kind === "display" ? "Type this code on " + btAsk.q.device + ", then press Enter on it"
-                        : btAsk.q.kind === "authorize" ? "Let " + btAsk.q.device + " pair with this computer?"
-                        : "Type the code " + btAsk.q.device + " shows"
-                }
-                T {
-                    visible: !!btAsk.q && btAsk.q.code !== ""
-                    text: btAsk.q ? btAsk.q.code.split("").join(" ") : ""
-                    px: Theme.s(24); weight: Font.DemiBold
-                    font.family: Theme.mono
-                    color: Theme.accent
-                }
-                Rectangle {
-                    visible: !!btAsk.q && (btAsk.q.kind === "pin" || btAsk.q.kind === "passkey")
-                    Layout.fillWidth: true
-                    implicitHeight: Theme.s(36)
-                    radius: Math.min(Theme.s(18), Theme.s(10) * Theme.radiusScale)
-                    color: Qt.rgba(0, 0, 0, 0.3)
-                    border.width: 1; border.color: codeIn.activeFocus ? Theme.accent : Theme.white(0.1)
-                    TextInput {
-                        id: codeIn
-                        anchors.fill: parent; anchors.leftMargin: Theme.s(12); anchors.rightMargin: Theme.s(12)
-                        verticalAlignment: TextInput.AlignVCenter
-                        color: Theme.text; font.family: Theme.mono; font.pixelSize: Theme.s(14)
-                        inputMethodHints: Qt.ImhDigitsOnly
-                        onVisibleChanged: if (visible) { text = ""; forceActiveFocus(); }
-                        onAccepted: BtAgent.answer(true, text)
-                    }
-                }
-                Row {
-                    spacing: Theme.s(8)
-                    visible: !!btAsk.q && btAsk.q.kind !== "display"
-                    SegmentButton { label: btAsk.q && (btAsk.q.kind === "pin" || btAsk.q.kind === "passkey") ? "Pair" : btAsk.q && btAsk.q.kind === "authorize" ? "Allow" : "Confirm"; primary: true; onClicked: BtAgent.answer(true, codeIn.text) }
-                    SegmentButton { label: "Cancel"; onClicked: BtAgent.answer(false) }
-                }
-            }
-            T {
-                visible: cc.btOn && cc.btFailed !== "" && !BtAgent.ask
-                Layout.fillWidth: true
-                Layout.leftMargin: Theme.s(8); Layout.rightMargin: Theme.s(8)
-                wrapMode: Text.WordWrap
-                text: "Couldn't pair with " + cc.btFailed + ". Put it in pairing mode and try again."
-                px: Theme.s(11); color: Theme.red
-            }
-            SectionLabel { visible: cc.btOn && cc.btDevices.length > 0; text: "Devices" }
-            Repeater {
-                model: cc.btOn ? cc.btDevices : []
-                delegate: ColumnLayout {
-                    id: brow
-                    required property var modelData
-                    readonly property bool openOpts: cc.btOptsFor === modelData.address
-                    readonly property int bat: {
-                        Peripherals.devices;
-                        return cc.btBattery(brow.modelData);
-                    }
-                    Layout.fillWidth: true
-                    spacing: Theme.s(4)
-                    ListRow {
-                        rowHeight: Theme.s(44)
-                        icon: cc.btIcon(brow.modelData)
-                        iconColor: brow.modelData.connected ? Theme.text : Theme.muted
-                        title: brow.modelData.name || brow.modelData.deviceName
-                        sub: brow.modelData.connected
-                             ? ("Connected" + (brow.bat >= 0 ? " · " + brow.bat + "%" : ""))
-                             : "Paired"
-                        quickIcon: brow.modelData.connected ? Icons.power : ""
-                        onQuickClicked: {
-                            cc.btOptsFor = "";
-                            brow.modelData.disconnect();
+                        anchors.right: parent.right
+                        anchors.rightMargin: Theme.s(8)
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: Theme.s(36); height: Theme.s(22); radius: Theme.s(11)
+                        color: cc.btOn ? Theme.text : Theme.white(0.18)
+                        Rectangle {
+                            y: Theme.s(2)
+                            x: cc.btOn ? Theme.s(16) : Theme.s(2)
+                            width: Theme.s(18); height: Theme.s(18); radius: Theme.s(9)
+                            color: cc.btOn ? Theme.ink : Theme.text
                         }
-                        trailing: brow.openOpts ? Icons.chevronDown : (brow.modelData.connected ? Icons.check : Icons.chevronRight)
-                        onClicked: cc.btOptsFor = brow.openOpts ? "" : brow.modelData.address
                     }
-                    // connected or paired: Disconnect / Connect, or Forget (unpairs and removes from BlueZ)
+                }
+                // a device asking for a code: confirm it, type it, or type it on the device
+                ColumnLayout {
+                    id: btAsk
+                    readonly property var q: BtAgent.ask
+                    visible: cc.btOn && !!q
+                    Layout.fillWidth: true
+                    Layout.margins: Theme.s(8)
+                    spacing: Theme.s(8)
+                    T {
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        px: Theme.s(12)
+                        text: !btAsk.q ? "" : btAsk.q.kind === "confirm" ? "Does " + btAsk.q.device + " show this code?"
+                            : btAsk.q.kind === "display" ? "Type this code on " + btAsk.q.device + ", then press Enter on it"
+                            : btAsk.q.kind === "authorize" ? "Let " + btAsk.q.device + " pair with this computer?"
+                            : "Type the code " + btAsk.q.device + " shows"
+                    }
+                    T {
+                        visible: !!btAsk.q && btAsk.q.code !== ""
+                        text: btAsk.q ? btAsk.q.code.split("").join(" ") : ""
+                        px: Theme.s(24); weight: Font.DemiBold
+                        font.family: Theme.mono
+                        color: Theme.accent
+                    }
+                    Rectangle {
+                        visible: !!btAsk.q && (btAsk.q.kind === "pin" || btAsk.q.kind === "passkey")
+                        Layout.fillWidth: true
+                        implicitHeight: Theme.s(36)
+                        radius: Math.min(Theme.s(18), Theme.s(10) * Theme.radiusScale)
+                        color: Qt.rgba(0, 0, 0, 0.3)
+                        border.width: 1; border.color: codeIn.activeFocus ? Theme.accent : Theme.white(0.1)
+                        TextInput {
+                            id: codeIn
+                            anchors.fill: parent; anchors.leftMargin: Theme.s(12); anchors.rightMargin: Theme.s(12)
+                            verticalAlignment: TextInput.AlignVCenter
+                            color: Theme.text; font.family: Theme.mono; font.pixelSize: Theme.s(14)
+                            inputMethodHints: Qt.ImhDigitsOnly
+                            onVisibleChanged: if (visible) { text = ""; forceActiveFocus(); }
+                            onAccepted: BtAgent.answer(true, text)
+                        }
+                    }
                     Row {
-                        visible: brow.openOpts
-                        Layout.leftMargin: Theme.s(8)
-                        Layout.bottomMargin: Theme.s(4)
                         spacing: Theme.s(8)
-                        SegmentButton {
-                            label: brow.modelData.connected ? "Disconnect" : "Connect"
-                            primary: !brow.modelData.connected
-                            onClicked: {
+                        visible: !!btAsk.q && btAsk.q.kind !== "display"
+                        SegmentButton { label: btAsk.q && (btAsk.q.kind === "pin" || btAsk.q.kind === "passkey") ? "Pair" : btAsk.q && btAsk.q.kind === "authorize" ? "Allow" : "Confirm"; primary: true; onClicked: BtAgent.answer(true, codeIn.text) }
+                        SegmentButton { label: "Cancel"; onClicked: BtAgent.answer(false) }
+                    }
+                }
+                T {
+                    visible: cc.btOn && cc.btFailed !== "" && !BtAgent.ask
+                    Layout.fillWidth: true
+                    Layout.leftMargin: Theme.s(8); Layout.rightMargin: Theme.s(8)
+                    wrapMode: Text.WordWrap
+                    text: "Couldn't pair with " + cc.btFailed + ". Put it in pairing mode and try again."
+                    px: Theme.s(11); color: Theme.red
+                }
+                SectionLabel { visible: cc.btOn && cc.btDevices.length > 0; text: "Devices" }
+                Repeater {
+                    model: cc.btOn ? cc.btDevices : []
+                    delegate: ColumnLayout {
+                        id: brow
+                        required property var modelData
+                        readonly property bool openOpts: cc.btOptsFor === modelData.address
+                        readonly property int bat: {
+                            Peripherals.devices;
+                            return cc.btBattery(brow.modelData);
+                        }
+                        Layout.fillWidth: true
+                        spacing: Theme.s(4)
+                        ListRow {
+                            rowHeight: Theme.s(44)
+                            icon: cc.btIcon(brow.modelData)
+                            iconColor: brow.modelData.connected ? Theme.text : Theme.muted
+                            title: brow.modelData.name || brow.modelData.deviceName
+                            sub: brow.modelData.connected
+                                 ? ("Connected" + (brow.bat >= 0 ? " · " + brow.bat + "%" : ""))
+                                 : "Paired"
+                            quickIcon: brow.modelData.connected ? Icons.power : ""
+                            onQuickClicked: {
                                 cc.btOptsFor = "";
-                                brow.modelData.connected ? brow.modelData.disconnect() : brow.modelData.connect();
+                                brow.modelData.disconnect();
+                            }
+                            trailing: brow.openOpts ? Icons.chevronDown : (brow.modelData.connected ? Icons.check : Icons.chevronRight)
+                            onClicked: cc.btOptsFor = brow.openOpts ? "" : brow.modelData.address
+                        }
+                        // connected or paired: Disconnect / Connect, or Forget (unpairs and removes from BlueZ)
+                        Fold {
+                            expanded: brow.openOpts
+                            Row {
+                                Layout.leftMargin: Theme.s(8)
+                                Layout.bottomMargin: Theme.s(4)
+                                spacing: Theme.s(8)
+                                SegmentButton {
+                                    label: brow.modelData.connected ? "Disconnect" : "Connect"
+                                    primary: !brow.modelData.connected
+                                    onClicked: {
+                                        cc.btOptsFor = "";
+                                        brow.modelData.connected ? brow.modelData.disconnect() : brow.modelData.connect();
+                                    }
+                                }
+                                SegmentButton {
+                                    label: "Forget"
+                                    onClicked: cc.btForget(brow.modelData)
+                                }
                             }
                         }
-                        SegmentButton {
-                            label: "Forget"
-                            onClicked: cc.btForget(brow.modelData)
-                        }
                     }
                 }
-            }
-            SectionLabel { visible: cc.btOn; text: cc.btSearch && cc.adapter && cc.adapter.discovering ? "Nearby · searching…" : "Nearby" }
-            Repeater {
-                model: cc.btOn ? cc.btNearby : []
-                delegate: ListRow {
-                    required property var modelData
-                    rowHeight: Theme.s(44)
-                    icon: cc.btIcon(modelData)
-                    iconColor: Theme.muted
-                    title: cc.btLabel(modelData)
-                    sub: modelData.pairing ? "Pairing…" : "Not paired"
-                    action: modelData.pairing ? "Cancel" : "Pair"
-                    onClicked: cc.btPair(modelData)
+                SectionLabel { visible: cc.btOn; text: cc.btSearch && cc.adapter && cc.adapter.discovering ? "Nearby · searching…" : "Nearby" }
+                Repeater {
+                    model: cc.btOn ? cc.btNearby : []
+                    delegate: ListRow {
+                        required property var modelData
+                        rowHeight: Theme.s(44)
+                        icon: cc.btIcon(modelData)
+                        iconColor: Theme.muted
+                        title: cc.btLabel(modelData)
+                        sub: modelData.pairing ? "Pairing…" : "Not paired"
+                        action: modelData.pairing ? "Cancel" : "Pair"
+                        onClicked: cc.btPair(modelData)
+                    }
                 }
-            }
-            T {
-                visible: cc.btOn && cc.btNearby.length === 0
-                Layout.leftMargin: Theme.s(8)
-                Layout.bottomMargin: Theme.s(4)
-                text: "Put the device in pairing mode to see it here"
-                px: Theme.s(11); color: Theme.muted
+                T {
+                    visible: cc.btOn && cc.btNearby.length === 0
+                    Layout.leftMargin: Theme.s(8)
+                    Layout.bottomMargin: Theme.s(4)
+                    text: "Put the device in pairing mode to see it here"
+                    px: Theme.s(11); color: Theme.muted
+                }
             }
         }
 
         // ===== optional local movie mode options (bar/MovieCardAddon.qml) =====
-        Loader {
-            visible: Addons.hasMovie && cc.expand === "movie" && Quickshell.screens.length > 1
-            active: visible
-            Layout.fillWidth: true
-            source: active ? Qt.resolvedUrl("MovieCardAddon.qml") : ""
-            onLoaded: if (item) {
-                item.onBg = Qt.binding(() => cc.onBg);
-                item.closeRequested.connect(cc.closeRequested);
+        Fold {
+            id: movieFold
+            expanded: Addons.hasMovie && cc.expand === "movie" && Quickshell.screens.length > 1
+            Loader {
+                active: movieFold.mounted
+                Layout.fillWidth: true
+                source: active ? Qt.resolvedUrl("MovieCardAddon.qml") : ""
+                onLoaded: if (item) {
+                    item.onBg = Qt.binding(() => cc.onBg);
+                    item.closeRequested.connect(cc.closeRequested);
+                }
             }
         }
 
@@ -833,53 +845,55 @@ Item {
         }
 
         // ===== lighting: external monitor brightness (DDC/CI via ddcutil) and optional local RGB =====
-        Card {
-            visible: Addons.rgbOk || cc.monOk
-            padding: Theme.s(12)
-            hPadding: Theme.s(14)
-            spacing: Theme.s(8)
+        Fold {
+            expanded: Addons.rgbOk || cc.monOk
+            Card {
+                padding: Theme.s(12)
+                hPadding: Theme.s(14)
+                spacing: Theme.s(8)
 
-            RowLayout {
-                Layout.fillWidth: true
-                T { text: "Lighting"; px: Theme.s(14); weight: Font.DemiBold; Layout.fillWidth: true }
-                T {
-                    visible: !(Addons.rgbOk && cc.monOk)
-                    text: Addons.rgbOk ? "RGB" : (cc.monDisplays.length > 1 ? "Monitor brightness · " + cc.monDisplays.length : "Monitor brightness")
-                    px: Theme.s(12); color: Theme.muted
-                }
-            }
-            Loader {
-                visible: Addons.rgbOk
-                active: Addons.rgbOk
-                Layout.fillWidth: true
-                source: active ? Qt.resolvedUrl("RgbRowAddon.qml") : ""
-                onLoaded: if (item) item.showHeader = Qt.binding(() => cc.monOk)
-            }
-            ColumnLayout {
-                visible: cc.monOk
-                Layout.fillWidth: true
-                spacing: Theme.s(4)
-                T {
-                    visible: Addons.rgbOk
-                    text: cc.monDisplays.length > 1
-                        ? "Monitor brightness · " + cc.monDisplays.length + " displays"
-                        : "Monitor brightness"
-                    px: Theme.s(11); color: Theme.muted
-                }
                 RowLayout {
                     Layout.fillWidth: true
-                    spacing: Theme.s(10)
-                    Icon { path: Icons.shotScreen; color: Theme.muted }
-                    VolumeSlider {
-                        Layout.fillWidth: true
-                        value: cc.monBrightness / 100
-                        onMoved: v => cc.setMonBrightness(Math.round(v * 100))
-                    }
+                    T { text: "Lighting"; px: Theme.s(14); weight: Font.DemiBold; Layout.fillWidth: true }
                     T {
-                        Layout.preferredWidth: Theme.s(22)
-                        horizontalAlignment: Text.AlignRight
-                        text: cc.monBrightness
-                        px: Theme.s(11); mono: true; color: Theme.muted
+                        visible: !(Addons.rgbOk && cc.monOk)
+                        text: Addons.rgbOk ? "RGB" : (cc.monDisplays.length > 1 ? "Monitor brightness · " + cc.monDisplays.length : "Monitor brightness")
+                        px: Theme.s(12); color: Theme.muted
+                    }
+                }
+                Loader {
+                    visible: Addons.rgbOk
+                    active: Addons.rgbOk
+                    Layout.fillWidth: true
+                    source: active ? Qt.resolvedUrl("RgbRowAddon.qml") : ""
+                    onLoaded: if (item) item.showHeader = Qt.binding(() => cc.monOk)
+                }
+                ColumnLayout {
+                    visible: cc.monOk
+                    Layout.fillWidth: true
+                    spacing: Theme.s(4)
+                    T {
+                        visible: Addons.rgbOk
+                        text: cc.monDisplays.length > 1
+                            ? "Monitor brightness · " + cc.monDisplays.length + " displays"
+                            : "Monitor brightness"
+                        px: Theme.s(11); color: Theme.muted
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.s(10)
+                        Icon { path: Icons.shotScreen; color: Theme.muted }
+                        VolumeSlider {
+                            Layout.fillWidth: true
+                            value: cc.monBrightness / 100
+                            onMoved: v => cc.setMonBrightness(Math.round(v * 100))
+                        }
+                        T {
+                            Layout.preferredWidth: Theme.s(22)
+                            horizontalAlignment: Text.AlignRight
+                            text: cc.monBrightness
+                            px: Theme.s(11); mono: true; color: Theme.muted
+                        }
                     }
                 }
             }
@@ -909,9 +923,14 @@ Item {
             // otherwise: the output in use (click to pick another) and its volume
             DeviceButton {
                 visible: !Audio.quickPair; label: "Output"; device: Audio.label(Audio.sink); open: cc.expand === "out"; onClicked: cc.expand = cc.expand === "out" ? "" : "out" }
-            Repeater {
-                model: cc.expand === "out" ? Audio.sinks : []
-                delegate: DeviceRow { required property var modelData; node: modelData; on: modelData === Audio.sink; onClicked: { Audio.use(modelData); cc.expand = ""; } }
+            Fold {
+                id: sinksFold
+                expanded: !Audio.quickPair && cc.expand === "out"
+                spacing: Theme.s(8)
+                Repeater {
+                    model: sinksFold.mounted ? Audio.sinks : []
+                    delegate: DeviceRow { required property var modelData; node: modelData; on: modelData === Audio.sink; onClicked: { Audio.use(modelData); cc.expand = ""; } }
+                }
             }
             RowLayout {
                 Layout.fillWidth: true
@@ -932,9 +951,14 @@ Item {
             // input: the microphone and its level (with the pickers)
             DeviceButton {
                 visible: !Audio.quickPair; label: "Input"; device: Audio.label(Audio.source); open: cc.expand === "in"; onClicked: cc.expand = cc.expand === "in" ? "" : "in" }
-            Repeater {
-                model: cc.expand === "in" ? Audio.sources : []
-                delegate: DeviceRow { required property var modelData; node: modelData; on: modelData === Audio.source; onClicked: { Audio.useSource(modelData); cc.expand = ""; } }
+            Fold {
+                id: sourcesFold
+                expanded: !Audio.quickPair && cc.expand === "in"
+                spacing: Theme.s(8)
+                Repeater {
+                    model: sourcesFold.mounted ? Audio.sources : []
+                    delegate: DeviceRow { required property var modelData; node: modelData; on: modelData === Audio.source; onClicked: { Audio.useSource(modelData); cc.expand = ""; } }
+                }
             }
             RowLayout {
                 visible: !Audio.quickPair

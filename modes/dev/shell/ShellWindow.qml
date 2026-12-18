@@ -2,6 +2,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Wayland
 import "bar"
+import "components"
 import "island"
 import "settings"
 import "services"
@@ -32,11 +33,11 @@ PanelWindow {
         Region { item: island.body }
     }
 
-    // dim: rgba(0,0,0,0.35) while a tool is open, 0.3s ease
+    // dim: rgba(0,0,0,0.35) while a tool is open, tracking the island animation
     Rectangle {
         anchors.fill: parent
-        color: Qt.rgba(0, 0, 0, island.dims || settingsShown ? 0.35 : 0)
-        Behavior on color { ColorAnimation { duration: 300; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.25, 0.1, 0.25, 1, 1, 1] } }
+        PanelReveal { id: dim; open: island.dims || win.settingsShown }
+        color: Qt.rgba(0, 0, 0, 0.35 * dim.position)
         MouseArea {
             anchors.fill: parent
             enabled: island.grabs || bar.panelOpen || settingsShown

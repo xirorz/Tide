@@ -33,17 +33,20 @@ Singleton {
         arrived = live;
     }
     function clearAll() {
-        for (const n of server.trackedNotifications.values.slice()) n.dismiss();
+        for (const n of server.trackedNotifications.values.slice()) if (n.tracked) n.dismiss();
         arrived = ({});
         unseen = 0;
     }
-    function activate(n) {
-        for (const a of n.actions) {
-            if (a.identifier === "default") { a.invoke(); break; }
-        }
-        n.dismiss();
+    function activate(n, action = null) {
+        if (!n || !n.tracked) return;
+        const id = n.id;
+        const selected = action || n.actions.find(a => a.identifier === "default");
+        // Quickshell closes non-resident notifications during invoke().
+        const needsDismiss = !selected || n.resident;
+        if (selected) selected.invoke();
+        if (needsDismiss && n && n.tracked) n.dismiss();
         const a = Object.assign({}, arrived);
-        delete a[n.id];
+        delete a[id];
         arrived = a;
     }
     function ago(n) {
@@ -124,7 +127,7 @@ Singleton {
         // remove the ones from this app with this title (scripts and tests); prints how many
         function dismiss(app: string, summary: string): int {
             const hit = root.list.filter(n => n.appName === app && n.summary === summary);
-            for (const n of hit) n.dismiss();
+            for (const n of hit) if (n.tracked) n.dismiss();
             if (hit.length) root.pruneArrived();
             return hit.length;
         }

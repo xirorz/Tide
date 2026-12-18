@@ -87,6 +87,7 @@ ColumnLayout {
             Row {
                 spacing: Theme.s(12)
                 ClippingRectangle {
+                    id: fpsPreview
                     anchors.verticalCenter: parent.verticalCenter
                     width: Theme.s(64); height: Theme.s(28); radius: Theme.s(7)
                     color: "#141416"
@@ -99,7 +100,7 @@ ColumnLayout {
                         opacity: Games.fpsContrast ? 1.0 : 0.85
                         style: Text.Outline; styleColor: "#000000"
                     }
-                    Rectangle { anchors.fill: parent; radius: parent.radius; color: "transparent"; border.width: 1; border.color: Theme.white(0.18) }
+                    Rectangle { anchors.fill: parent; radius: fpsPreview.radius; color: "transparent"; border.width: 1; border.color: Theme.white(0.18) }
                 }
                 SToggle { anchors.verticalCenter: parent.verticalCenter; on: Games.fpsContrast; onToggled: Games.setFpsContrast(!on) }
             }

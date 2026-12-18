@@ -15,24 +15,23 @@ Item {
     // tall enough that Monitors (the longest section) fits without scrolling
     height: Math.min(Theme.s(1180), parent ? parent.height - Theme.s(120) : Theme.s(1180))
 
-    // panel drop (motion sheet), from the center
-    visible: opacity > 0 && !Games.picking && !IslandState.steppedAside
-    opacity: 0
-    transform: Translate { id: shift; y: 0 }
-    ParallelAnimation {
-        id: inAnim
-        NumberAnimation { target: st; property: "opacity"; from: 0; to: 1; duration: Theme.reduceMotion ? 150 : Theme.durDrop; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.standard }
-        NumberAnimation { target: shift; property: "y"; from: Theme.reduceMotion ? 0 : -8; to: 0; duration: Theme.durDrop; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.standard }
-        NumberAnimation { target: st; property: "scale"; from: Theme.reduceMotion ? 1 : 0.98; to: 1; duration: Theme.durDrop; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.standard }
-    }
-    NumberAnimation { id: outAnim; target: st; property: "opacity"; to: 0; duration: Theme.durHide; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.standard }
+    // Use the Control Center spring, expanding around the middle of the screen.
+    PanelReveal { id: reveal; open: st.open }
+    visible: (open || reveal.position > 0) && !Games.picking && !IslandState.steppedAside
+    enabled: open
+    opacity: reveal.position
+    transformOrigin: Item.Center
+    scale: reveal.panelScale
+    transform: Translate { y: reveal.offsetY }
+    property string lastSection: ""
     onOpenChanged: {
         if (open) {
-            outAnim.stop(); inAnim.restart(); forceActiveFocus(); flick.contentY = 0;
+            forceActiveFocus();
+            if (reveal.position === 0 || lastSection !== IslandState.settingsSection) flick.contentY = 0;
             if (Addons.tabletHasPlugins) Addons.checkTablets();
             if (!Addons.tabletActive && IslandState.settingsSection === "tablet") IslandState.settingsSection = "themes";
             if (!Addons.hasAi && IslandState.settingsSection === "ai") IslandState.settingsSection = "themes";
-        } else { inAnim.stop(); outAnim.restart(); }
+        } else { lastSection = IslandState.settingsSection; }
     }
     property var aiComp: null
     property var tabletComp: null
@@ -64,7 +63,7 @@ Item {
             if (!Addons.tabletActive && IslandState.settingsSection === "tablet") IslandState.settingsSection = "themes";
         }
     }
-    Component.onCompleted: { st._loadAiSection(); st._loadTabletSection(); if (open) { opacity = 1; forceActiveFocus(); } }
+    Component.onCompleted: { st._loadAiSection(); st._loadTabletSection(); if (open) forceActiveFocus(); }
     focus: open
     // an island tool takes over
     Connections {
@@ -122,7 +121,7 @@ Item {
                     radius: Theme.s(11)
                     hoverFill: false
                     color: on ? Theme.white(0.1) : hovered ? Theme.white(0.06) : "transparent"
-                    onClicked: { IslandState.settingsSection = nb.modelData.key; flick.contentY = 0; }
+                    onClicked: { if (nb.on) flick.contentY = 0; else IslandState.settingsSection = nb.modelData.key; }
                     Row {
                         anchors.left: parent.left; anchors.leftMargin: Theme.s(12)
                         anchors.verticalCenter: parent.verticalCenter
@@ -155,14 +154,32 @@ Item {
         WheelScroll {}
         Loader {
             id: content
+            // A section change fades out the existing page before replacing it.
+            property string section: IslandState.settingsSection
+            Component.onCompleted: section = requested
+            readonly property string requested: IslandState.settingsSection
+            onRequestedChanged: if (!st.open || !reveal.position) section = requested
+            PanelReveal {
+                id: pageMotion
+                open: content.section === content.requested
+                onRunningChanged: if (!running && !open) Qt.callLater(swap)
+                function swap() {
+                    if (running || open) return;
+                    content.section = content.requested;
+                    flick.contentY = 0;
+                }
+            }
+            enabled: pageMotion.open
+            opacity: pageMotion.position
+            transform: Translate { x: -pageMotion.offsetY }
             x: Theme.s(32); y: Theme.s(26)
-            width: Math.min(flick.width - Theme.s(64), ["themes", "tablet"].indexOf(IslandState.settingsSection) >= 0 ? Theme.s(10000) : Theme.s(820))
-            sourceComponent: IslandState.settingsSection === "ai" && st.aiComp ? st.aiComp
-                : IslandState.settingsSection === "tablet" && st.tabletComp ? st.tabletComp
+            width: Math.min(flick.width - Theme.s(64), ["themes", "tablet"].indexOf(content.section) >= 0 ? Theme.s(10000) : Theme.s(820))
+            sourceComponent: content.section === "ai" && st.aiComp ? st.aiComp
+                : content.section === "tablet" && st.tabletComp ? st.tabletComp
                 : (({
                     themes: themesC, appearance: appearanceC, keybinds: keybindsC, monitors: monitorsC,
                     system: systemC, apps: appsC, widgets: widgetsC, games: gamesC, notifications: notificationsC, power: powerC, login: loginC
-                })[IslandState.settingsSection] || themesC)
+                })[content.section] || themesC)
         }
     }
 
@@ -171,6 +188,8 @@ Item {
         id: footerBar
         readonly property Item host: content.item && content.item.footer ? content.item.footer : null
         visible: host !== null
+        enabled: pageMotion.open
+        opacity: pageMotion.position
         anchors.left: side.right; anchors.right: parent.right; anchors.bottom: parent.bottom
         height: Theme.s(64)
         Rectangle { width: parent.width; height: 1; color: Theme.white(0.07) }

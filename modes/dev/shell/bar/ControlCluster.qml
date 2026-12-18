@@ -73,8 +73,9 @@ Item {
                 HoverHandler { id: devHover }
 
                 // battery toast, 32px under the icon like the resource hover card
-                Item {
-                    visible: devHover.hovered
+                SpringPopup {
+                    presented: devHover.hovered
+                    transformOrigin: Item.Top
                     width: toastRow.implicitWidth + Theme.s(20)
                     height: toastRow.implicitHeight + Theme.s(12)
                     x: (dev.width - width) / 2

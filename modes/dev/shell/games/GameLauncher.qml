@@ -16,13 +16,16 @@ import "../services"
 // plays, typing searches, Esc clears the search, then closes.
 PanelWindow {
     id: gl
+    required property real progress
     screen: Quickshell.screens.find(s => s.name === (Games.targetMonitor || Theme.monitor)) || Quickshell.screens[0]
     anchors { top: true; bottom: true; left: true; right: true }
     exclusionMode: ExclusionMode.Ignore
     WlrLayershell.layer: WlrLayer.Overlay
-    WlrLayershell.keyboardFocus: Games.gameUp ? WlrKeyboardFocus.None : WlrKeyboardFocus.Exclusive
+    WlrLayershell.keyboardFocus: !Games.open || Games.gameUp ? WlrKeyboardFocus.None : WlrKeyboardFocus.Exclusive
     WlrLayershell.namespace: "tide-games"
-    color: "#050507"
+    color: "transparent"
+    mask: Games.open ? null : passThrough
+    Region { id: passThrough }
     visible: !Games.picking && !IslandState.steppedAside
 
     // The design is a 1440 × 900 full-screen view: every size scales with the screen
@@ -125,7 +128,7 @@ PanelWindow {
     readonly property bool modalOpen: panel !== "" || Games.artGame !== null || Games.installAsk !== null || Games.cancelAsk !== null || details || optionsOpen || Games.launching !== null
     function back() {
         if (Games.artGame) Games.artGame = null;
-        else if (Games.installAsk) Games.cancelAsk();
+        else if (Games.installAsk) Games.dismissInstallAsk();
         else if (Games.cancelAsk) Games.dismissCancelAsk();
         else if (details) { details = false; confirmUninstall = false; }
         else if (optionsOpen) { optionsOpen = false; optConfirmUninstall = false; }
@@ -420,7 +423,7 @@ PanelWindow {
         if (Games.installAsk !== null) {
             if (word === "left" || word === "right") installBtnIdx = installBtnIdx === 0 ? 1 : 0;
             else if (word === "ok") {
-                if (installBtnIdx === 0) Games.cancelAsk();
+                if (installBtnIdx === 0) Games.dismissInstallAsk();
                 else {
                     const lic = Games.installAsk.licences.length > 0;
                     if (Games.installAsk.bytes >= 0 || lic) Games.confirmInstall(lic);
@@ -455,6 +458,7 @@ PanelWindow {
         function onCancelAskChanged() { if (Games.cancelAsk) gl.cancelBtnIdx = 0; }
         function onSidebarHiddenChanged() { if (Games.sidebarHidden && gl.zone === "side") gl.zone = gl.shown.length ? "shelf" : "hero"; }
         function onPadPressed(word) {
+            if (!Games.open) return;
             if (gl.modalOpen) { gl.handleModalPad(word); return; }
             if (["up", "down", "left", "right"].indexOf(word) >= 0) gl.move(word);
             else if (word === "ok") {
@@ -481,6 +485,7 @@ PanelWindow {
     // ---- keys ----
     Item {
         id: keys
+        enabled: Games.open
         anchors.fill: parent
         focus: true
         Component.onCompleted: forceActiveFocus()
@@ -513,11 +518,16 @@ PanelWindow {
         }
     }
 
-    // ---- the selected game's art, behind everything ----
-    Item {
+    // Composite the art and controls together during the fade so overlapping
+    // layers do not darken independently. Zoom from outside the screen edges.
+    Rectangle {
         anchors.fill: parent
-        opacity: 0
-        NumberAnimation on opacity { to: 1; duration: Theme.reduceMotion ? 0 : Theme.durDrop; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.standard }
+        color: "#050507"
+        enabled: Games.open
+        opacity: gl.progress
+        scale: Theme.reduceMotion ? 1 : 1 + 0.025 * (1 - gl.progress)
+        layer.enabled: gl.progress > 0 && gl.progress < 1
+        layer.smooth: true
 
         // no art (emulator games): the design's glow in the game's own colors
         Rectangle {
@@ -567,8 +577,14 @@ PanelWindow {
             x: gl.u(16); y: gl.u(16)
             width: gl.u(248); height: parent.height - gl.u(32)
             radius: gl.u(24)
-            color: Theme.surface === "glass" ? Qt.rgba(24 / 255, 24 / 255, 27 / 255, 0.72) : Theme.panelFill
-            border.width: 1; border.color: Theme.white(Theme.surface === "glass" ? 0.14 : 0.07)
+            color: Theme.surface === "glass" ? "transparent" : Theme.panelFill
+            border.width: Theme.surface === "glass" ? 0 : 1
+            border.color: Theme.white(0.07)
+            Loader {
+                anchors.fill: parent
+                active: Theme.surface === "glass"
+                sourceComponent: LiquidGlass { radius: side.radius; density: 0.72 }
+            }
             ColumnLayout {
                 anchors.fill: parent
                 anchors.topMargin: gl.u(18); anchors.bottomMargin: gl.u(18)
@@ -886,7 +902,7 @@ PanelWindow {
                                 y: gl.u(2); x: Games.pauseAi ? parent.width - width - gl.u(2) : gl.u(2)
                                 width: gl.u(16); height: gl.u(16); radius: gl.u(8)
                                 color: Games.pauseAi ? Theme.ink : Theme.text
-                                Behavior on x { NumberAnimation { duration: Theme.durHover } }
+                                Behavior on x { NumberAnimation { duration: Theme.reduceMotion ? 0 : Theme.durHover } }
                             }
                         }
                         Text { anchors.verticalCenter: parent.verticalCenter; text: "Pause local AI while playing"; color: "#E5E5EA"; font.family: Theme.sans; font.pixelSize: gl.u(12.5) }
@@ -913,7 +929,7 @@ PanelWindow {
                                 y: gl.u(2); x: Games.fpsEnabled ? parent.width - width - gl.u(2) : gl.u(2)
                                 width: gl.u(16); height: gl.u(16); radius: gl.u(8)
                                 color: Games.fpsEnabled ? Theme.ink : Theme.text
-                                Behavior on x { NumberAnimation { duration: Theme.durHover } }
+                                Behavior on x { NumberAnimation { duration: Theme.reduceMotion ? 0 : Theme.durHover } }
                             }
                         }
                         Text {
@@ -971,7 +987,7 @@ PanelWindow {
                                 y: gl.u(2); x: Games.gamescopeEnabled ? parent.width - width - gl.u(2) : gl.u(2)
                                 width: gl.u(16); height: gl.u(16); radius: gl.u(8)
                                 color: Games.gamescopeEnabled ? Theme.ink : Theme.text
-                                Behavior on x { NumberAnimation { duration: Theme.durHover } }
+                                Behavior on x { NumberAnimation { duration: Theme.reduceMotion ? 0 : Theme.durHover } }
                             }
                         }
                         Text { anchors.verticalCenter: parent.verticalCenter; text: "Gamescope"; color: "#E5E5EA"; font.family: Theme.sans; font.pixelSize: gl.u(12.5) }
@@ -1109,16 +1125,20 @@ PanelWindow {
         }
 
         // ============ LAUNCHING ============
-        Rectangle {
+        SpringPopup {
+            id: launchingOverlay
+            backdrop: true
             anchors.fill: parent
-            visible: Games.launching !== null
+            payload: Games.launching
             color: Qt.rgba(0, 0, 0, 0.55)
             MouseArea { anchors.fill: parent }
             Rectangle {
                 id: launchCard
                 anchors.centerIn: parent
+                scale: launchingOverlay.contentScale
+                transform: Translate { y: launchingOverlay.slide }
                 // as wide as the title needs (up to a limit; longer ones wrap to two lines)
-                TextMetrics { id: launchTitleM; text: Games.launching ? Games.launching.title : ""; font.family: Theme.sans; font.pixelSize: gl.u(17); font.weight: Font.Bold }
+                TextMetrics { id: launchTitleM; text: launchingOverlay.displayData ? launchingOverlay.displayData.title : ""; font.family: Theme.sans; font.pixelSize: gl.u(17); font.weight: Font.Bold }
                 width: Math.min(gl.u(720), Math.max(gl.u(420), launchTitleM.advanceWidth + gl.u(52 + 56 + 14 + 8)))
                 height: lc.implicitHeight + gl.u(52); radius: gl.u(26)
                 color: Qt.rgba(24 / 255, 24 / 255, 27 / 255, 0.9)
@@ -1133,21 +1153,21 @@ PanelWindow {
                         ClippingRectangle {
                             width: gl.u(56); height: gl.u(74); radius: gl.u(10)
                             color: "#18181B"
-                            Image { anchors.fill: parent; source: Games.launching && Games.launching.cover ? "file://" + Games.launching.cover : ""; fillMode: Image.PreserveAspectCrop; asynchronous: true; sourceSize.width: 120 }
+                            Image { anchors.fill: parent; source: launchingOverlay.displayData && launchingOverlay.displayData.cover ? "file://" + launchingOverlay.displayData.cover : ""; fillMode: Image.PreserveAspectCrop; asynchronous: true; sourceSize.width: 120 }
                         }
                         Column {
                             anchors.verticalCenter: parent.verticalCenter
                             spacing: gl.u(3)
-                            Text { width: launchCard.width - gl.u(52 + 56 + 14); wrapMode: Text.WordWrap; maximumLineCount: 2; elide: Text.ElideRight; text: Games.launching ? Games.launching.title : ""; color: Theme.text; font.family: Theme.sans; font.pixelSize: gl.u(17); font.weight: Font.Bold }
-                            Text { text: Games.launching ? gl.plat(Games.launching.platform).name + (Games.launching.emuName ? " · " + Games.launching.emuName : "") : ""; color: Theme.soft; font.family: Theme.sans; font.pixelSize: gl.u(12) }
+                            Text { width: launchCard.width - gl.u(52 + 56 + 14); wrapMode: Text.WordWrap; maximumLineCount: 2; elide: Text.ElideRight; text: launchingOverlay.displayData ? launchingOverlay.displayData.title : ""; color: Theme.text; font.family: Theme.sans; font.pixelSize: gl.u(17); font.weight: Font.Bold }
+                            Text { text: launchingOverlay.displayData ? gl.plat(launchingOverlay.displayData.platform).name + (launchingOverlay.displayData.emuName ? " · " + launchingOverlay.displayData.emuName : "") : ""; color: Theme.soft; font.family: Theme.sans; font.pixelSize: gl.u(12) }
                         }
                     }
                     Repeater {
-                        model: !Games.launching ? [] : Games.launching.platform === "steam"
-                            ? ["Starting Steam in the background", "Checking for updates", "Launching " + Games.launching.title]
-                            : Games.launching.platform === "lutris" ? ["Starting Lutris", "Getting the game ready", "Launching " + Games.launching.title]
-                            : Games.launching.platform === "pc" ? (Games.launchWithGamescope ? ["Starting Gamescope", "Launching " + Games.launching.title, "Ready"] : ["Starting " + Games.launching.title, "Waiting for its window", "Ready"])
-                            : (Games.launchWithGamescope ? ["Starting Gamescope & " + (Games.launching.emuName || "emulator"), "Loading " + Games.launching.title, "Ready"] : ["Starting " + (Games.launching.emuName || "the emulator"), "Loading your save and controller profile", "Launching " + Games.launching.title])
+                        model: !launchingOverlay.displayData ? [] : launchingOverlay.displayData.platform === "steam"
+                            ? ["Starting Steam in the background", "Checking for updates", "Launching " + launchingOverlay.displayData.title]
+                            : launchingOverlay.displayData.platform === "lutris" ? ["Starting Lutris", "Getting the game ready", "Launching " + launchingOverlay.displayData.title]
+                            : launchingOverlay.displayData.platform === "pc" ? (Games.launchWithGamescope ? ["Starting Gamescope", "Launching " + launchingOverlay.displayData.title, "Ready"] : ["Starting " + launchingOverlay.displayData.title, "Waiting for its window", "Ready"])
+                            : (Games.launchWithGamescope ? ["Starting Gamescope & " + (launchingOverlay.displayData.emuName || "emulator"), "Loading " + launchingOverlay.displayData.title, "Ready"] : ["Starting " + (launchingOverlay.displayData.emuName || "the emulator"), "Loading your save and controller profile", "Launching " + launchingOverlay.displayData.title])
                         delegate: Row {
                             required property var modelData
                             required property int index
@@ -1185,13 +1205,17 @@ PanelWindow {
         }
 
         // ============ ART (right-click a game: covers or banners from SteamGridDB) ============
-        Rectangle {
+        SpringPopup {
+            id: artGameOverlay
+            backdrop: true
             anchors.fill: parent
-            visible: Games.artGame !== null
+            payload: Games.artGame
             color: Qt.rgba(0, 0, 0, 0.55)
             MouseArea { anchors.fill: parent; onClicked: Games.artGame = null }
             Rectangle {
                 anchors.centerIn: parent
+                scale: artGameOverlay.contentScale
+                transform: Translate { y: artGameOverlay.slide }
                 width: gl.u(860); height: artCol.implicitHeight + gl.u(52); radius: gl.u(26)
                 color: Qt.rgba(24 / 255, 24 / 255, 27 / 255, 0.95)
                 border.width: 1; border.color: Theme.white(0.14)
@@ -1203,7 +1227,7 @@ PanelWindow {
                     spacing: gl.u(14)
                     RowLayout {
                         Layout.fillWidth: true
-                        Text { Layout.fillWidth: true; elide: Text.ElideRight; text: "Art for " + (Games.artGame ? Games.artGame.title : ""); color: Theme.text; font.family: Theme.sans; font.pixelSize: gl.u(17); font.weight: Font.Bold }
+                        Text { Layout.fillWidth: true; elide: Text.ElideRight; text: "Art for " + (artGameOverlay.displayData ? artGameOverlay.displayData.title : ""); color: Theme.text; font.family: Theme.sans; font.pixelSize: gl.u(17); font.weight: Font.Bold }
                         Repeater {
                             model: [{ k: "cover", l: "Cover" }, { k: "hero", l: "Banner" }]
                             delegate: HoverButton {
@@ -1232,7 +1256,7 @@ PanelWindow {
                                 verticalAlignment: TextInput.AlignVCenter
                                 clip: true
                                 color: Theme.text; font.family: Theme.sans; font.pixelSize: gl.u(13.5)
-                                text: Games.artGame ? (Games.artSearch || Games.artGame.title) : ""
+                                text: artGameOverlay.displayData ? (Games.artSearch || artGameOverlay.displayData.title) : ""
                                 onAccepted: if (text.trim() && Games.artGame) Games.chooseArt(Games.artGame, Games.artKind, text)
                                 Keys.onEscapePressed: Games.artGame = null
                             }
@@ -1335,18 +1359,22 @@ PanelWindow {
         }
 
         // ============ INSTALL (asks first: size and free space; licence agreements) ============
-        Rectangle {
+        SpringPopup {
+            id: installAskOverlay
+            backdrop: true
             anchors.fill: parent
-            visible: Games.installAsk !== null
+            payload: Games.installAsk
             color: Qt.rgba(0, 0, 0, 0.55)
-            MouseArea { anchors.fill: parent; onClicked: Games.cancelAsk() }
+            MouseArea { anchors.fill: parent; onClicked: Games.dismissInstallAsk() }
             Rectangle {
                 anchors.centerIn: parent
+                scale: installAskOverlay.contentScale
+                transform: Translate { y: installAskOverlay.slide }
                 width: gl.u(460); height: ic.implicitHeight + gl.u(52); radius: gl.u(26)
                 color: Qt.rgba(24 / 255, 24 / 255, 27 / 255, 0.95)
                 border.width: 1; border.color: Theme.white(0.14)
                 MouseArea { anchors.fill: parent }
-                readonly property var a: Games.installAsk || ({ game: {}, bytes: -1, free: -1, licences: [] })
+                readonly property var a: installAskOverlay.displayData || ({ game: {}, bytes: -1, free: -1, licences: [] })
                 ColumnLayout {
                     id: ic
                     x: gl.u(26); y: gl.u(26)
@@ -1357,22 +1385,22 @@ PanelWindow {
                         ClippingRectangle {
                             width: gl.u(56); height: gl.u(74); radius: gl.u(10)
                             color: "#18181B"
-                            Image { anchors.fill: parent; readonly property string c: Games.installAsk && Games.installAsk.game.cover ? Games.installAsk.game.cover : ""; source: c ? (c.startsWith("/") ? "file://" : "") + c : ""; fillMode: Image.PreserveAspectCrop; asynchronous: true; sourceSize.width: 120 }
+                            Image { anchors.fill: parent; readonly property string c: installAskOverlay.displayData && installAskOverlay.displayData.game.cover ? installAskOverlay.displayData.game.cover : ""; source: c ? (c.startsWith("/") ? "file://" : "") + c : ""; fillMode: Image.PreserveAspectCrop; asynchronous: true; sourceSize.width: 120 }
                         }
                         Column {
                             anchors.verticalCenter: parent.verticalCenter
                             spacing: gl.u(3)
-                            Text { width: gl.u(320); elide: Text.ElideRight; text: "Install " + (Games.installAsk ? Games.installAsk.game.title : "") + "?"; color: Theme.text; font.family: Theme.sans; font.pixelSize: gl.u(17); font.weight: Font.Bold }
+                            Text { width: gl.u(320); elide: Text.ElideRight; text: "Install " + (installAskOverlay.displayData ? installAskOverlay.displayData.game.title : "") + "?"; color: Theme.text; font.family: Theme.sans; font.pixelSize: gl.u(17); font.weight: Font.Bold }
                             Text {
-                                text: !Games.installAsk ? "" : Games.installAsk.startedSteam ? "Starting Steam…" : Games.installAsk.bytes < 0 ? "Asking Steam for the size…" : Games.gb(Games.installAsk.bytes) + (Games.installAsk.free >= 0 ? " · " + Games.gb(Games.installAsk.free) + " free" : "")
+                                text: !installAskOverlay.displayData ? "" : installAskOverlay.displayData.startedSteam ? "Starting Steam…" : installAskOverlay.displayData.bytes < 0 ? "Asking Steam for the size…" : Games.gb(installAskOverlay.displayData.bytes) + (installAskOverlay.displayData.free >= 0 ? " · " + Games.gb(installAskOverlay.displayData.free) + " free" : "")
                                 color: Theme.soft; font.family: Theme.sans; font.pixelSize: gl.u(12)
                             }
                         }
                     }
                     Text {
-                        visible: !!Games.installAsk && Games.installAsk.licences.length > 0
+                        visible: !!installAskOverlay.displayData && installAskOverlay.displayData.licences.length > 0
                         Layout.fillWidth: true; wrapMode: Text.WordWrap
-                        text: "This game asks you to accept " + (Games.installAsk ? Games.installAsk.licences.length : 0) + " licence agreement(s) first:\n" + (Games.installAsk ? Games.installAsk.licences.map(l => l.url).join("\n") : "")
+                        text: "This game asks you to accept " + (installAskOverlay.displayData ? installAskOverlay.displayData.licences.length : 0) + " licence agreement(s) first:\n" + (installAskOverlay.displayData ? installAskOverlay.displayData.licences.map(l => l.url).join("\n") : "")
                         color: Theme.soft; font.family: Theme.sans; font.pixelSize: gl.u(12)
                     }
                     Text { visible: Games.installError !== ""; Layout.fillWidth: true; wrapMode: Text.WordWrap; text: Games.installError; color: Theme.red; font.family: Theme.sans; font.pixelSize: gl.u(12) }
@@ -1380,9 +1408,9 @@ PanelWindow {
                     RowLayout {
                         Layout.fillWidth: true
                         Item { Layout.fillWidth: true }
-                        CardBtn { k: gl.k; focused: gl.installBtnIdx === 0; label: "Cancel"; onClicked: Games.cancelAsk() }
+                        CardBtn { k: gl.k; focused: gl.installBtnIdx === 0; label: "Cancel"; onClicked: Games.dismissInstallAsk() }
                         CardBtn { k: gl.k;
-                            readonly property bool lic: !!Games.installAsk && Games.installAsk.licences.length > 0
+                            readonly property bool lic: !!installAskOverlay.displayData && installAskOverlay.displayData.licences.length > 0
                             focused: gl.installBtnIdx === 1
                             label: lic ? "Accept and install" : "Install"; primary: true
                             enabled: !!Games.installAsk && (Games.installAsk.bytes >= 0 || lic)
@@ -1395,13 +1423,17 @@ PanelWindow {
         }
 
         // ============ CANCEL DOWNLOAD (asks first; safe against completion race) ============
-        Rectangle {
+        SpringPopup {
+            id: cancelAskOverlay
+            backdrop: true
             anchors.fill: parent
-            visible: Games.cancelAsk !== null
+            payload: Games.cancelAsk
             color: Qt.rgba(0, 0, 0, 0.55)
             MouseArea { anchors.fill: parent; onClicked: Games.dismissCancelAsk() }
             Rectangle {
                 anchors.centerIn: parent
+                scale: cancelAskOverlay.contentScale
+                transform: Translate { y: cancelAskOverlay.slide }
                 width: gl.u(460); height: cc.implicitHeight + gl.u(52); radius: gl.u(26)
                 color: Qt.rgba(24 / 255, 24 / 255, 27 / 255, 0.95)
                 border.width: 1; border.color: Theme.white(0.14)
@@ -1416,14 +1448,14 @@ PanelWindow {
                         ClippingRectangle {
                             width: gl.u(56); height: gl.u(74); radius: gl.u(10)
                             color: "#18181B"
-                            Image { anchors.fill: parent; readonly property string c: Games.cancelAsk && Games.cancelAsk.cover ? Games.cancelAsk.cover : ""; source: c ? (c.startsWith("/") ? "file://" : "") + c : ""; fillMode: Image.PreserveAspectCrop; asynchronous: true; sourceSize.width: 120 }
+                            Image { anchors.fill: parent; readonly property string c: cancelAskOverlay.displayData && cancelAskOverlay.displayData.cover ? cancelAskOverlay.displayData.cover : ""; source: c ? (c.startsWith("/") ? "file://" : "") + c : ""; fillMode: Image.PreserveAspectCrop; asynchronous: true; sourceSize.width: 120 }
                         }
                         Column {
                             anchors.verticalCenter: parent.verticalCenter
                             spacing: gl.u(3)
-                            Text { width: gl.u(320); elide: Text.ElideRight; text: "Cancel " + (Games.cancelAsk ? Games.cancelAsk.title : "") + " download?"; color: Theme.text; font.family: Theme.sans; font.pixelSize: gl.u(17); font.weight: Font.Bold }
+                            Text { width: gl.u(320); elide: Text.ElideRight; text: "Cancel " + (cancelAskOverlay.displayData ? cancelAskOverlay.displayData.title : "") + " download?"; color: Theme.text; font.family: Theme.sans; font.pixelSize: gl.u(17); font.weight: Font.Bold }
                             Text {
-                                text: Games.cancelAsk ? gl.meta(Games.cancelAsk) : ""
+                                text: cancelAskOverlay.displayData ? gl.meta(cancelAskOverlay.displayData) : ""
                                 color: Theme.soft; font.family: Theme.sans; font.pixelSize: gl.u(12)
                             }
                         }
@@ -1440,13 +1472,17 @@ PanelWindow {
         }
 
         // ============ DETAILS (hours, last played; Uninstall for Steam games) ============
-        Rectangle {
+        SpringPopup {
+            id: detailsOverlay
+            backdrop: true
             anchors.fill: parent
-            visible: gl.details && gl.g !== null
+            presented: gl.details && gl.g !== null
             color: Qt.rgba(0, 0, 0, 0.55)
             MouseArea { anchors.fill: parent; onClicked: { gl.details = false; gl.confirmUninstall = false; } }
             Rectangle {
                 anchors.centerIn: parent
+                scale: detailsOverlay.contentScale
+                transform: Translate { y: detailsOverlay.slide }
                 width: gl.u(460); height: dc.implicitHeight + gl.u(52); radius: gl.u(26)
                 color: Qt.rgba(24 / 255, 24 / 255, 27 / 255, 0.95)
                 border.width: 1; border.color: Theme.white(0.14)
@@ -1485,13 +1521,17 @@ PanelWindow {
         }
 
         // ============ GAME OPTIONS MENU (Y / ... button) ============
-        Rectangle {
+        SpringPopup {
+            id: optionsOpenOverlay
+            backdrop: true
             anchors.fill: parent
-            visible: gl.optionsOpen && gl.g !== null
+            presented: gl.optionsOpen && gl.g !== null
             color: Qt.rgba(0, 0, 0, 0.55)
             MouseArea { anchors.fill: parent; onClicked: { gl.optionsOpen = false; gl.optConfirmUninstall = false; } }
             Rectangle {
                 anchors.centerIn: parent
+                scale: optionsOpenOverlay.contentScale
+                transform: Translate { y: optionsOpenOverlay.slide }
                 width: gl.u(420); height: optCol.implicitHeight + gl.u(44); radius: gl.u(26)
                 color: Qt.rgba(24 / 255, 24 / 255, 27 / 255, 0.96)
                 border.width: 1; border.color: Theme.white(0.14)

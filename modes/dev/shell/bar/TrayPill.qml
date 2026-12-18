@@ -73,8 +73,9 @@ Pill {
                 if (low.indexOf(name) === 0) return "";
                 return t;
             }
-            Item {
-                visible: btn.hovered && btn.appName !== ""
+            SpringPopup {
+                presented: btn.hovered && btn.appName !== ""
+                transformOrigin: Item.Top
                 width: toastCol.implicitWidth + Theme.s(20)
                 height: toastCol.implicitHeight + Theme.s(12)
                 x: (btn.width - width) / 2
@@ -147,7 +148,7 @@ Pill {
                 }
             }
             Icon { visible: Updates.phase !== "busy"; path: Updates.phase === "done" ? Icons.check : Icons.updates; anchors.verticalCenter: parent.verticalCenter }
-            Text {
+            GlassLabel {
                 visible: Updates.phase !== "done" && (Updates.phase === "busy" || Updates.count > 0)
                 anchors.verticalCenter: parent.verticalCenter
                 text: Updates.phase === "busy" ? Updates.pct + "%" : Updates.count

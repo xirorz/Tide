@@ -235,9 +235,9 @@ Item {
                 }
                 Column {
                     x: Theme.s(4)
-                    // hover lifts the tile 5px (motion sheet: 180ms, none with reduced motion)
-                    y: Theme.s(4) - (hov.hovered && !Theme.reduceMotion ? Theme.s(5) : 0)
-                    Behavior on y { NumberAnimation { duration: Theme.durHover; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.standard } }
+                    // hover lifts the tile 5px unless reduced motion is enabled
+                    PanelReveal { id: lift; open: hov.hovered }
+                    y: Theme.s(4) - (Theme.reduceMotion ? 0 : Theme.s(5) * lift.position)
                     width: parent.width - Theme.s(8)
                     spacing: Theme.s(4)
                     ClippingRectangle {
@@ -248,7 +248,7 @@ Item {
                         // selection is always a 2px accent ring
                         border.width: tile.selected ? 2 : 1
                         border.color: tile.selected ? Theme.accent : Theme.white(0.1)
-                        Behavior on border.color { ColorAnimation { duration: Theme.durHover } }
+                        Behavior on border.color { ColorAnimation { duration: Theme.reduceMotion ? 0 : Theme.durHover } }
                         contentUnderBorder: true
                         Image {
                             id: thumbImg
@@ -300,8 +300,9 @@ Item {
     }
 
     // the display dropdown, over the grid
-    Rectangle {
-        visible: wpp.monitorMenu
+    SpringPopup {
+        presented: wpp.monitorMenu
+        transformOrigin: Item.Top
         // under the button (its row sits 14px inside the panel)
         x: Theme.s(14) + monBtn.x
         y: Theme.s(14) + monBtn.y + monBtn.height + Theme.s(6)

@@ -176,9 +176,8 @@ Item {
                     Component.onDestruction: actRow.hoverVersion++
                     onClicked: {
                         const n = nb.cur ? nb.cur.ref : null;
-                        modelData.invoke();
+                        Notifications.activate(n, modelData);
                         IslandState.close();
-                        if (n) n.dismiss();
                     }
                     Text { id: actLbl; anchors.centerIn: parent; width: Math.min(implicitWidth, Theme.s(120)); elide: Text.ElideRight; textFormat: Text.PlainText; text: modelData.text; color: index === 0 ? Theme.ink : Theme.text; font.family: Theme.sans; font.pixelSize: Theme.s(11); font.weight: Font.Medium }
                 }

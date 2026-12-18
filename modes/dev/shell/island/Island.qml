@@ -8,8 +8,8 @@ import "../components"
 import "../services"
 
 // THE ISLAND: the center pill of the bar. One element that morphs (width, height and
-// corner radius together, 0.42s with a slight springy overshoot) into each tool,
-// then shrinks back to the clock. Content fades in after the shape settles.
+// corner radius together, settling in about 0.30s) into each tool,
+// then shrinks back to the clock. Content fades in as the shape settles.
 Item {
     id: isl
     required property var screen
@@ -70,62 +70,30 @@ Item {
     readonly property var size: designSize.map(v => v * fit)
     // corner radius after Appearance → roundness (never more than half the height)
     readonly property real sizeR: Math.min(size[1] / 2, size[2] * Theme.radiusScale)
-    Connections { target: Theme; function onRadiusScaleChanged() { isl.morph(); } }
 
     SystemClock { id: clock; precision: SystemClock.Minutes }
 
-    // the morph (motion sheet): 420ms, width, height and radius together; spring when
-    // it grows, Standard (no dip) when it shrinks back.
-    // When the island had content, it fades out first (150ms), then the shape
-    // moves; new content fades in once the shape has started to settle.
-    // Reduced motion: no morph, the shape jumps and the content just fades.
-    property string lastShape: shape
-    readonly property var pillShapes: ["idle", "recording", "voiceRec", "voiceBusy", "voiceDone", "session", "sessionInfo", "sessionHold"]
-    onSizeChanged: morph()
-    function morph() {
-        if (body.width === size[0] && body.height === size[1] && body.radius === sizeR) { lastShape = shape; return; }
-        // a panel's content fades before the shape moves; so does the clock (or another
-        // pill) turning into a pill, or it ghosts in the stretching shape
-        const hadContent = pillShapes.indexOf(lastShape) < 0 || pillShapes.indexOf(shape) >= 0 && lastShape !== shape;
-        lastShape = shape;
-        morphAnim.stop();
-        if (Theme.reduceMotion) { body.width = size[0]; body.height = size[1]; body.radius = sizeR; return; }
-        // opening and growing spring; closing and shrinking settle straight in (Standard)
-        const shrinking = size[0] * size[1] < body.width * body.height;
-        const curve = shrinking ? Theme.standard : Theme.islandSpring;
-        wAnim.to = size[0]; wAnim.easing.bezierCurve = curve;
-        hAnim.to = size[1]; hAnim.easing.bezierCurve = curve;
-        rAnim.to = sizeR; rAnim.easing.bezierCurve = curve;
-        waitHide.duration = hadContent ? Theme.durHide : 0;
-        morphAnim.start();
-    }
-    SequentialAnimation {
-        id: morphAnim
-        PauseAnimation { id: waitHide; duration: 0 }
-        ParallelAnimation {
-            NumberAnimation { id: wAnim; target: body; property: "width"; duration: Theme.durMorph; easing.type: Easing.BezierSpline }
-            NumberAnimation { id: hAnim; target: body; property: "height"; duration: Theme.durMorph; easing.type: Easing.BezierSpline }
-            NumberAnimation { id: rAnim; target: body; property: "radius"; duration: Theme.durMorph; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.islandSpring }
-        }
-    }
-
+    // Momentum-preserving morph sampled at the display refresh rate. Qt's
+    // SpringAnimation advances in 16 ms steps, repeating frames at 120 Hz.
     Item {
         id: body
-        x: Math.round((isl.width - width) / 2)
+        x: (isl.width - width) / 2
         y: Theme.s(10)
-        // set by morph(); starts at the resting size
-        width: Theme.s(220)
-        height: Theme.s(38)
-        property real radius: Theme.s(19)
         z: 10
-        Component.onCompleted: { width = isl.size[0]; height = isl.size[1]; radius = isl.sizeR; }
+        SizeSpring {
+            id: morph
+            goal: Qt.vector3d(isl.size[0], isl.size[1], isl.sizeR)
+        }
+        width: morph.current.x
+        height: morph.current.y
+        readonly property real radius: Math.max(0, Math.min(morph.current.z, width / 2, height / 2))
 
         // with the Text and icons bar the resting clock is bare text too; the island's
         // surface fades in as soon as it grows into anything else
         Surface {
             anchors.fill: parent; kind: "island"; radius: body.radius
             opacity: Theme.barStyle === "text" && isl.shape === "idle" ? 0 : 1
-            Behavior on opacity { NumberAnimation { duration: Theme.reduceMotion ? 0 : Theme.durHide; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.standard } }
+            Behavior on opacity { NumberAnimation { duration: Theme.reduceMotion ? 0 : Theme.durIslandHide; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.standard } }
         }
         // clicks on the island's own background stay in the island (they used to fall
         // through to the outside-click catcher and close it)
@@ -140,11 +108,7 @@ Item {
             HoverButton {
                 visible: opacity > 0
                 enabled: isl.shape === "idle"
-                // leaving: grows a little and fades to black (150ms) as the island opens;
-                // coming back: fades in once the shape has settled
                 PillFade { on: isl.shape === "idle" }
-                scale: isl.shape === "idle" || Theme.reduceMotion ? 1 : 1.08
-                Behavior on scale { NumberAnimation { duration: Theme.durHide; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.standard } }
                 anchors.fill: parent
                 followRoundness: false
                 radius: body.radius
@@ -152,7 +116,7 @@ Item {
                 Row {
                     anchors.centerIn: parent
                     spacing: Theme.s(10)
-                    Text {
+                    GlassLabel {
                         anchors.baseline: date.baseline
                         text: Qt.formatDateTime(clock.date, "h:mm AP")
                         color: Theme.text
@@ -160,10 +124,10 @@ Item {
                         font.pixelSize: Theme.s(13)
                         font.weight: Font.DemiBold
                     }
-                    Text {
+                    GlassLabel {
                         id: date
                         text: Qt.formatDateTime(clock.date, "ddd, MMM d")
-                        color: Theme.muted
+                        color: Theme.surface === "glass" ? Theme.text2 : Theme.muted
                         font.family: Theme.sans
                         font.pixelSize: Theme.s(12)
                     }
@@ -174,11 +138,7 @@ Item {
             Item {
                 visible: opacity > 0
                 enabled: isl.shape === "recording"
-                // leaving: grows a little and fades to black (150ms) as the island opens;
-                // coming back: fades in once the shape has settled
                 PillFade { on: isl.shape === "recording" }
-                scale: isl.shape === "recording" || Theme.reduceMotion ? 1 : 1.08
-                Behavior on scale { NumberAnimation { duration: Theme.durHide; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.standard } }
                 anchors.fill: parent
                 // clicking the pill opens the launcher, like the clock does (the
                 // recording keeps going; the red dot shows on the launcher)
@@ -505,7 +465,7 @@ Item {
         }
     }
 
-    // .content: fade in 0.3s after a 0.12s delay, sliding down 6px
+    // Keep each tool centered as the mask expands and contracts.
     component FadeIn: Item {
         id: fi
         property bool active: false
@@ -515,6 +475,7 @@ Item {
         default property Component content
         readonly property alias item: ld.item
         property bool wanted: false
+        property bool resuming: false
         // stays drawn while it fades out, so switching tools crossfades
         visible: active || holder.opacity > 0
         width: parent ? parent.width : 0
@@ -528,7 +489,14 @@ Item {
             }
         }
         onActiveChanged: {
-            if (active) { wanted = true; outAnim.stop(); anim.restart(); if (ld.item) shown(); }
+            if (active) {
+                wanted = true;
+                outAnim.stop();
+                resuming = holder.opacity > 0;
+                if (!resuming) holder.y = Theme.reduceMotion ? 0 : -5;
+                anim.restart();
+                if (ld.item) shown();
+            }
             else { anim.stop(); outAnim.restart(); }
         }
 
@@ -540,6 +508,7 @@ Item {
             enabled: fi.active
             Loader {
                 id: ld
+                x: item ? (holder.width - item.width * item.scale) / 2 : 0
                 // opened before it was built: finish it now (a background build in
                 // progress completes at once when asynchronous turns off)
                 asynchronous: !fi.wanted && !Boot.finishNow
@@ -548,23 +517,20 @@ Item {
                 onLoaded: { if (!fi.wanted) Boot.ready("island"); if (fi.active) fi.shown(); }
             }
         }
-        // in: wait for the old content to go (150ms) and the shape to start
-        // settling (120ms), then fade in over 300ms rising 6px
+        // in: briefly let the opening shape clear the rest pill, then fade in while rising
         SequentialAnimation {
             id: anim
-            PropertyAction { target: holder; property: "opacity"; value: 0 }
-            PropertyAction { target: holder; property: "y"; value: Theme.reduceMotion ? 0 : -6 }
-            PauseAnimation { duration: Theme.reduceMotion ? 0 : Theme.durHide + Theme.delayReveal }
+            PauseAnimation { duration: Theme.reduceMotion || fi.resuming ? 0 : Theme.delayIslandReveal }
             ParallelAnimation {
-                NumberAnimation { target: holder; property: "opacity"; to: 1; duration: Theme.reduceMotion ? 150 : Theme.durReveal; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.standard }
-                NumberAnimation { target: holder; property: "y"; to: 0; duration: Theme.reduceMotion ? 0 : Theme.durReveal; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.standard }
+                NumberAnimation { target: holder; property: "opacity"; to: 1; duration: Theme.reduceMotion ? 120 : Theme.durIslandReveal; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.standard }
+                NumberAnimation { target: holder; property: "y"; to: 0; duration: Theme.reduceMotion ? 0 : Theme.durIslandReveal; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.standard }
             }
         }
-        // out: 150ms, before the shape moves
+        // out: crisp fade as the island starts morphing
         ParallelAnimation {
             id: outAnim
-            NumberAnimation { target: holder; property: "opacity"; to: 0; duration: Theme.durHide; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.standard }
-            NumberAnimation { target: holder; property: "y"; to: Theme.reduceMotion ? 0 : -4; duration: Theme.durHide; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.standard }
+            NumberAnimation { target: holder; property: "opacity"; to: 0; duration: Theme.reduceMotion ? 0 : Theme.durIslandHide; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.standard }
+            NumberAnimation { target: holder; property: "y"; to: Theme.reduceMotion ? 0 : -4; duration: Theme.reduceMotion ? 0 : Theme.durIslandHide; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.standard }
         }
     }
 }
