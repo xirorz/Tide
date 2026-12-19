@@ -143,6 +143,15 @@ This can take several minutes. Tide verifies the result before saving it in
 `~/.local/state/tide/quickshell/`. Other shells keep their usual Quickshell.
 Tide prefers the regular `qs` again once its Qt versions match.
 
+### Bluetooth reconnection
+
+When Tide starts, Bluetooth powers on, or you pair a device, Tide enables
+incoming connections on each powered adapter with an unblocked paired device
+if BlueZ supports it. This setting applies to the whole adapter. Tide leaves
+discovery, visibility and device trust unchanged. Devices that initiate their
+own connection can reconnect with Control Center closed. For devices that
+need the computer to initiate the connection, use **Connect** in Control Center.
+
 ### After system updates
 
 When Tide starts, it asks systemd to watch the local pacman database for changes.

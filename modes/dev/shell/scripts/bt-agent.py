@@ -29,6 +29,75 @@ XML = """<node><interface name="org.bluez.Agent1">
 bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
 pending = {}          # id -> (invocation, kind)
 next_id = [0]
+ADAPTER = "org.bluez.Adapter1"
+DEVICE = "org.bluez.Device1"
+
+
+def prop(proxy, name):
+    value = proxy.get_cached_property(name)
+    return value.unpack() if value is not None else None
+
+
+def allow_reconnect(manager, path):
+    # Connectable is adapter-wide. Leave power, discovery and trust alone.
+    adapter = manager.get_interface(path, ADAPTER)
+    if not adapter or not prop(adapter, "Powered") or prop(adapter, "Connectable") is not False:
+        return  # Older BlueZ versions may not expose this setting.
+    for obj in manager.get_objects():
+        device = obj.get_interface(DEVICE)
+        if (device and prop(device, "Adapter") == path and prop(device, "Paired")
+                and not prop(device, "Blocked")):
+            adapter.call("org.freedesktop.DBus.Properties.Set",
+                         GLib.Variant("(ssv)", (ADAPTER, "Connectable", GLib.Variant("b", True))),
+                         Gio.DBusCallFlags.NONE, 3000, None, reconnect_done)
+            break
+
+
+def reconnect_done(proxy, result):
+    try:
+        proxy.call_finish(result)
+    except GLib.Error as error:
+        print("bt-agent: cannot enable incoming connections: " + error.message, file=sys.stderr)
+
+
+def watch_reconnect():
+    manager = Gio.DBusObjectManagerClient.new_sync(
+        bus, Gio.DBusObjectManagerClientFlags.DO_NOT_AUTO_START, "org.bluez", "/", None, None, None)
+    scheduled = set()
+
+    def check(path):
+        scheduled.discard(path)
+        allow_reconnect(manager, path)
+        return False
+
+    def schedule(proxy):
+        if proxy.get_interface_name() == ADAPTER:
+            path = proxy.get_object_path()
+        elif proxy.get_interface_name() == DEVICE and prop(proxy, "Paired"):
+            path = prop(proxy, "Adapter")
+        else:
+            return
+        if path and path not in scheduled:
+            scheduled.add(path)
+            GLib.idle_add(check, path)
+
+    def added(manager, obj):
+        for proxy in obj.get_interfaces():
+            schedule(proxy)
+
+    def changed(manager, obj, proxy, changes, invalidated):
+        # Ignore traffic such as signal strength, battery and manual disconnects.
+        if any(changes.lookup_value(key, None) is not None for key in ("Powered", "Paired", "Blocked")):
+            schedule(proxy)
+
+    manager.connect("object-added", added)
+    manager.connect("interface-added", lambda m, obj, proxy: schedule(proxy))
+    manager.connect("interface-proxy-properties-changed", changed)
+    # Re-register the pairing agent if bluetoothd restarts.
+    manager.connect("notify::name-owner", lambda *_: loop.quit())
+    for obj in manager.get_objects():
+        added(manager, obj)
+    return manager
 
 
 def out(d):
@@ -133,5 +202,9 @@ except GLib.Error as e:
     sys.exit(1)
 
 loop = GLib.MainLoop()
+try:
+    bluez = watch_reconnect()
+except GLib.Error as error:
+    print("bt-agent: cannot watch adapters: " + error.message, file=sys.stderr)
 threading.Thread(target=read_stdin, daemon=True).start()
 loop.run()
