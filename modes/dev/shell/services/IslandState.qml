@@ -58,11 +58,11 @@ Singleton {
                        appIcon: n.appIcon, image: n.image, desktopEntry: n.desktopEntry, ref: n };
         banner = (mode === "notification" ? banner : []).concat([item]);
         if (mode !== "notification") open("notification", "");
-        bannerTimer.restart();
+        if (!bannerHovered) bannerTimer.restart();
     }
     Timer {
         id: bannerTimer
-        interval: root.bannerActions ? 20000 : 5000
+        interval: root.bannerActions ? 5000 : 2000
         running: root.mode === "notification" && !root.bannerHovered
         onTriggered: if (root.mode === "notification") root.close()
     }

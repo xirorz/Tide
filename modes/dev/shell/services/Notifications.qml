@@ -37,6 +37,11 @@ Singleton {
         arrived = ({});
         unseen = 0;
     }
+    function dismissOne(n) {
+        if (!n || !n.tracked) return;
+        n.dismiss();
+        pruneArrived();
+    }
     function activate(n, action = null) {
         if (!n || !n.tracked) return;
         const id = n.id;

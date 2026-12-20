@@ -1448,6 +1448,21 @@ Item {
                     Layout.fillWidth: true
                     T { Layout.fillWidth: true; elide: Text.ElideRight; text: nc.n ? (nc.n.appName || nc.n.summary) : ""; px: Theme.s(12); weight: Font.DemiBold }
                     T { text: nc.n ? Notifications.ago(nc.n) : ""; px: Theme.s(12); color: Theme.muted }
+                    HoverButton {
+                        id: dismissNotice
+                        implicitWidth: Theme.s(24); implicitHeight: Theme.s(24)
+                        radius: Theme.s(12)
+                        Accessible.role: Accessible.Button
+                        Accessible.name: "Dismiss notification"
+                        Accessible.onPressAction: Notifications.dismissOne(nc.n)
+                        onClicked: Notifications.dismissOne(nc.n)
+                        Icon {
+                            anchors.centerIn: parent
+                            path: Icons.close
+                            size: Theme.s(14)
+                            color: dismissNotice.hovered ? Theme.text : Theme.muted
+                        }
+                    }
                 }
                 T {
                     Layout.fillWidth: true

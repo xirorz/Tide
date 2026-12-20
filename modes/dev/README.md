@@ -20,8 +20,10 @@ The Dev mode top bar and the island, built from the design canvas
   `scripts/capture/`, plus `scripts/record.sh` for region/window/screen recording), now
   playing, and notifications. Escape or a click outside closes it.
 - **Notifications:** Tide is the notification daemon. New ones grow the island
-  into a banner for 5s (paused while hovered); more arriving meanwhile update it
-  in place with a count and "+N more". The bell shows a dot for ones that
+  into a banner for 2 seconds, or 5 seconds with action buttons. Hover to pause.
+  More arrivals update the count and "+N more". Banners stay in the control
+  center history until opened or cleared. Click × to dismiss just one
+  notification or **Clear all** to empty the list. The bell shows a dot for ones that
   arrived since the control center was last opened.
 - **Calculator:** in the island, from the launcher or the global shortcut
   `tide:calculator` (`qs ... ipc call island calculator`). Type or click; Enter
