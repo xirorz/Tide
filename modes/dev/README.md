@@ -41,10 +41,10 @@ The Dev mode top bar and the island, built from the design canvas
   cleanup (`clipboardCleanup`, on by default once enabled) keeps `clipboardMax`
   entries and drops ones older than `clipboardDays`.
 
-- **Wallpaper picker (SUPER+W):** an island state (no dim, so you watch it change):
-  search, display dropdown, Images | Videos, Grow/Fade/Wipe, and the grid; click
-  selects, double-click or Enter applies. RGB sync and accent are always on. Applying runs `scripts/wallpaper-apply.sh` (awww or mpvpaper,
-  `~/.current.wall`, matugen, and optional OpenRGB sync).
+- **Wallpaper picker (SUPER+W)** lets you search images and videos, choose a
+  display, and pick a transition. Click a thumbnail to select it, then press
+  Enter or double-click to apply it. Leave **Colors** checked to update
+  Tide’s colors from the wallpaper. Uncheck it to change only the picture.
 
 - **Resource center:** click the resource rings (global shortcut `tide:resources`).
   GPU (the biggest-VRAM card) with VRAM by process, CPU, memory, disk, network
@@ -55,8 +55,9 @@ The Dev mode top bar and the island, built from the design canvas
   (`scripts/procsearch.py`) finds every process by name, command line or user, with
   same-program processes as one row (ending it ends them all), plus matching systemd
   user services with Stop; Esc clears it.
-- **Lighting:** RGB takes the wallpaper's main color at full saturation
-  (`scripts/rgb-apply.sh`); the control center's Lighting slider sets "rgbBrightness".
+- **Lighting** in Control Center adjusts the brightness of supported external
+  monitors together. The slider appears when `ddcutil` detects a compatible
+  monitor with DDC/CI enabled.
 
 - **Updates:** click the updates count in the bar (no shortcut). Lists pacman
   (System, which needs a restart after, and Apps and libraries), AUR (paru) and

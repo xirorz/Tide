@@ -127,7 +127,8 @@ It asks only a few things, with nothing pre-picked: your web browser and file ma
 (or skip, to keep what you have), your terminal, and the terminal greeting (Tide's wave
 or a random Pokémon). It asks for an AUR helper too if the PC has none, and offers
 SilentSDDM as an optional login screen (`--with-sddm` enables it non-interactively). Bluetooth is set up only when the PC has it. `./install.sh --yes` asks
-nothing and installs only what Tide needs (skipping optional SDDM).
+nothing and skips optional SDDM. It uses Tide’s wave on a fresh install
+and keeps your saved terminal greeting when you run it again.
 
 Then the installer checks the PC, installs whatever is missing (from the
 official repos and the AUR, with yay or paru; it installs yay if there's neither) and

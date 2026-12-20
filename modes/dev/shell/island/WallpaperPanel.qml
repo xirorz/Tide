@@ -11,7 +11,7 @@ import "../services"
 // The island's wallpaper picker (760x420, SUPER+W): search, which display, Images
 // or Videos, the transition, and a scrolling grid of thumbnails. Click selects,
 // double-click or Enter applies, and the island stays open (the grid stays put)
-// so you can try another. RGB sync and accent from the wallpaper are always on.
+// so you can try another. The Colors checkbox controls whether the theme changes too.
 Item {
     id: wpp
     signal closeRequested()

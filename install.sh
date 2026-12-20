@@ -162,8 +162,19 @@ O=("kitty|Kitty|kitty" "alacritty|Alacritty|alacritty" "foot|Foot|foot" "ghostty
 HAVE_TERM=""
 # the one Tide already uses (a reinstall), else the first one here
 cur=""
+saved_greeting=""
 if [ -f "$HERE/modes/dev/theme.json" ] && command -v python3 >/dev/null 2>&1; then
-    cur=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("terminal", ""))' "$HERE/modes/dev/theme.json" 2>/dev/null) || cur=""
+    saved=$(python3 -I - "$HERE/modes/dev/theme.json" <<'PYTHON'
+import json, sys
+with open(sys.argv[1]) as f:
+    config = json.load(f)
+if not isinstance(config, dict):
+    sys.exit("Expected a JSON object in theme.json")
+print(config.get("terminalGreeting", ""), config.get("terminal", ""), sep=":")
+PYTHON
+    ) || { echo "Could not read theme.json. Existing settings left untouched." >&2; exit 1; }
+    saved_greeting=${saved%%:*}
+    cur=${saved#*:}
 fi
 for t in $cur kitty alacritty foot ghostty wezterm; do if command -v "$t" >/dev/null; then HAVE_TERM=$t; break; fi; done
 if [ -n "$HAVE_TERM" ]; then O+=("skip|Skip (keep $HAVE_TERM)|"); fi
@@ -171,7 +182,13 @@ ask "Terminal (Super+Enter)" "${O[@]}"; TERMINAL=$ANSWER; EXTRA+=($(pkgs_of "$AN
 if [ "$TERMINAL" = skip ]; then TERMINAL=$HAVE_TERM; fi
 # what a terminal shows when it opens (Settings → Appearance → Terminal can change it)
 O=("tide|Tide's breaking wave, in your wallpaper's colours|" "pokemon|A random Pokémon each time|pokemon-colorscripts-git")
-ask "Terminal greeting" "${O[@]}"; GREETING=$ANSWER; EXTRA+=($(pkgs_of "$ANSWER" "${O[@]}"))
+if (( YES )) && [[ $saved_greeting == tide || $saved_greeting == pokemon ]]; then
+    GREETING=$saved_greeting
+else
+    ask "Terminal greeting" "${O[@]}"
+    GREETING=$ANSWER
+fi
+EXTRA+=($(pkgs_of "$GREETING" "${O[@]}"))
 # Login screen (opt-in: --with-sddm or interactive selection; --yes keeps your current setup)
 if [ $WITH_SDDM = 1 ]; then
     SDDM_CHOICE=sddm
@@ -426,7 +443,7 @@ say "wallpapers go in ~/wallpapers (Super+W)"
 # the terminal greeting (Settings → Appearance → Terminal): Tide's wave, one line in
 # your shell's startup file
 if [ $DRY = 1 ]; then say "would add Tide's terminal greeting to your shell's startup"
-else "$HERE/bin/tide-greet" install >/dev/null; say "terminal greeting: $([ "$GREETING" = pokemon ] && echo "a random Pokémon" || echo "Tide's wave") (Settings → Appearance)"; fi
+else "$HERE/bin/tide-greet" install >/dev/null; say "terminal greeting: $([ "$GREETING" = pokemon ] && echo "Pokémon" || echo "Tide's wave") (Settings → Appearance)"; fi
 
 # ---- your choices as Tide's defaults ----
 step "Your apps"
@@ -436,7 +453,7 @@ else
 import json, sys, os
 p, term, files, greeting = sys.argv[1:]
 try: d = json.load(open(p))
-except Exception: d = {}
+except FileNotFoundError: d = {}
 d["terminal"] = term
 if files != "skip": d["fileManager"] = files
 d["terminalGreeting"] = greeting
