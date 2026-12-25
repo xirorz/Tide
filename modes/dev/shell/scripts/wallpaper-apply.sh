@@ -9,6 +9,12 @@ file="$1"; outputs="${2:-all}"; transition="${3:-grow}"; rgb="${4:-0}"
 # your matugen themes and the lights stay as they are
 colors="${5:-1}"
 [[ -f "$file" ]] || { echo "no such file: $file" >&2; exit 1; }
+# The picker launches detached jobs. Serialize display changes with the state
+# update so two quick selections on different screens can't lose an entry.
+state="$HOME/.local/state/tide/wallpaper.json"
+mkdir -p "$(dirname "$state")"
+exec 9>"$state.lock" || exit 1
+flock 9 || exit 1
 name=$(basename "$file")
 thumb="$HOME/.cache/tide/wallthumbs/$(printf "%s" "$name" | md5sum | cut -d' ' -f1).png"
 
@@ -22,7 +28,7 @@ case "${name,,}" in
     *.mp4|*.webm|*.mkv|*.mov)
         for m in $mons; do
             pkill -f "mpvpaper.* ${m}( |$)" 2>/dev/null || true
-            setsid mpvpaper -o '--loop --no-audio' "$m" "$file" >/dev/null 2>&1 &
+            setsid mpvpaper -o '--loop --no-audio' "$m" "$file" 9>&- >/dev/null 2>&1 &
         done
         colors_from="$thumb"
         ;;
@@ -62,11 +68,7 @@ else:
         ;;
 esac
 
-# the current wallpaper, for anything that reads it (hyprlock, the picker)
-ln -sfn "$colors_from" "$HOME/.current.wall"
-# what each screen shows, so scripts/wallpaper-restore.sh can start videos again at login
-state="$HOME/.local/state/tide/wallpaper.json"
-mkdir -p "$(dirname "$state")"
+# Store every output, including secondary images restored by a mode switch.
 python3 -I - "$state" "$file" $mons <<'PY'
 import json, os, sys
 p, f, mons = sys.argv[1], sys.argv[2], sys.argv[3:]
@@ -81,10 +83,13 @@ with open(tmp, "w") as fp:
     json.dump(d, fp, indent=2)
 os.replace(tmp, p)
 PY
+[[ ${7:-} == secondary ]] && exit 0
+ln -sfn "$colors_from" "$HOME/.current.wall"
 # recent list for the picker's Recent filter (newest first, unique, 24 kept)
 recent="$HOME/.local/state/tide/wallpapers-recent"
 mkdir -p "$(dirname "$recent")"
 { echo "$file"; grep -vxF "$file" "$recent" 2>/dev/null || true; } | head -24 > "$recent.$$.tmp" && mv -f "$recent.$$.tmp" "$recent"
+exec 9>&-
 
 # Tide's own colours first (~/.config/Tide/colors: colors.css for the shell,
 # hyprlock-colors.conf), from the picker's thumbnail when there is one: the same colours

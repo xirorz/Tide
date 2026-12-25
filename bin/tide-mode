@@ -63,7 +63,8 @@ DEV_THEME = TIDE / "modes/dev/theme.json"
 STATE_DIR = Path.home() / ".local/state/tide"
 SESSION = STATE_DIR / "session.json"
 DEV_STATE = STATE_DIR / "dev-state.json"
-DEV_MUTABLE = ("settings", "look", "wallpaper", "windows", "monitors")
+DEV_MUTABLE = ("settings", "look", "wallpaper", "wallpapers", "windows", "monitors")
+WALL_STATE = STATE_DIR / "wallpaper.json"
 RECENT_WALL = STATE_DIR / "wallpapers-recent"
 WALL_APPLY = TIDE / "modes/dev/shell/scripts/wallpaper-apply.sh"
 BUILTIN = {"dev"}
@@ -218,6 +219,47 @@ def current_wallpaper():
         return RECENT_WALL.read_text().splitlines()[0].strip()
     except (OSError, IndexError):
         return ""
+
+
+def wallpaper_map(data):
+    if not isinstance(data, dict):
+        return {}
+    return {k: v for k, v in data.items() if isinstance(v, str) and v}
+
+
+def capture_wallpapers(data):
+    # Keep the single path for theme colours, the lock screen and older themes.
+    w = current_wallpaper()
+    if w:
+        data["wallpaper"] = w
+    layout = wallpaper_map(read_json(WALL_STATE, {}))
+    if layout:
+        data["wallpapers"] = layout
+
+
+def apply_wallpapers(m, dry):
+    w = m.get("wallpaper")
+    layout = wallpaper_map(m.get("wallpapers"))
+    if not (layout or w):
+        return
+    current = wallpaper_map(read_json(WALL_STATE, {}))
+    groups = {}
+    for monitor in hypr_json("monitors"):
+        name = monitor["name"]
+        path = layout.get(name, w)
+        if not path or not Path(path).is_file():
+            continue
+        if current.get(name) != path or (path == w and w != current_wallpaper()):
+            groups.setdefault(path, []).append(name)
+    # Only the last selected image should change the palette and recent list.
+    for path in sorted(groups, key=lambda p: p == w):
+        outputs = ",".join(groups[path])
+        print("wall   " + outputs + " " + path)
+        if not dry:
+            args = ["bash", str(WALL_APPLY), path, outputs, "fade", "0"]
+            if path != w:
+                args += ["0", "0.3", "secondary"]
+            subprocess.run(args, stdout=subprocess.DEVNULL, start_new_session=True)
 
 
 # ---------- sessions (timer, app limit, lockout) ----------
@@ -505,9 +547,7 @@ def save_outgoing(m):
     if lp:
         data["look"] = dict(data.get("look") or {}, **capture_look(lp))
     if m["id"] == "dev" or (m.get("captures") or {}).get("wallpaper"):
-        w = current_wallpaper()
-        if w:
-            data["wallpaper"] = w
+        capture_wallpapers(data)
     write_json(target, data)
 
 
@@ -522,12 +562,7 @@ def apply_incoming(m, dry, out=None):
             cur = read_json(DEV_THEME, {})
             cur.update(settings)
             write_json(DEV_THEME, cur)
-    w = m.get("wallpaper")
-    if w and w != current_wallpaper() and Path(w).is_file():
-        print("wall   " + w)
-        if not dry:
-            subprocess.Popen(["bash", str(WALL_APPLY), w, "all", "fade", "0"], stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL, start_new_session=True)
+    apply_wallpapers(m, dry)
 
 
 def apply_monitors(m, dry):
@@ -745,7 +780,12 @@ def save(spec):
     if look:
         m["look"] = look
     if caps["wallpaper"]:
-        m["wallpaper"] = old.get("wallpaper") if was.get("wallpaper") and old.get("wallpaper") else current_wallpaper()
+        if was.get("wallpaper") and (old.get("wallpaper") or old.get("wallpapers")):
+            for key in ("wallpaper", "wallpapers"):
+                if key in old:
+                    m[key] = old[key]
+        else:
+            capture_wallpapers(m)
     if caps["windows"]:
         m["windows"] = old.get("windows") if was.get("windows") and old.get("windows") else capture_windows()
     if caps["monitors"]:
