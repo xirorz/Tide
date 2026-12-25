@@ -8,7 +8,9 @@ import "../services"
 // to remove it (all saved).
 Item {
     id: f
+    property string itemId: ""
     property string type
+    readonly property string key: itemId || type
     property real s: 1                 // "scale" widgets: a multiple of the design's size
     property string size: ""           // "sizes" widgets: which layout (small / medium / large)
     readonly property var spec: Widgets.spec(type)
@@ -45,11 +47,14 @@ Item {
             opacity: f.sizes.length ? reveal.position : 1
             // sized widgets read their layout from "size"
             onLoaded: {
+                if (item.noteId !== undefined) item.noteId = Qt.binding(() => f.key);
                 if (f.sizes.length && item.size !== undefined) item.size = Qt.binding(() => f.size);
                 if (f.box) { item.boxW = Qt.binding(() => f.boxW); item.boxH = Qt.binding(() => f.boxH); }
             }
         source: ({ clock: "ClockWidget.qml", weather: "WeatherWidget.qml", nowplaying: "NowPlayingWidget.qml",
-                   notes: "NotesWidget.qml", calendar: "CalendarWidget.qml", status: "StatusWidget.qml", system: "SystemWidget.qml", printer: "PrinterWidget.qml" })[f.type] || ""
+                   notes: "NotesWidget.qml", calendar: "CalendarWidget.qml", status: "StatusWidget.qml",
+                   system: "SystemWidget.qml", timer: "TimerWidget.qml", worldclock: "WorldClockWidget.qml",
+                   containers: "ContainersWidget.qml", printer: "PrinterWidget.qml" })[f.type] || ""
         }
     }
 
@@ -70,7 +75,7 @@ Item {
         cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
         drag.target: f
         drag.threshold: 2
-        onReleased: Widgets.move(f.type, f.x, f.y)
+        onReleased: Widgets.move(f.key, f.x, f.y)
     }
     // resize: drag the corner. Sized widgets step through their layouts (one step per
     // 70px of drag, a label says which); scale widgets grow or shrink within their range.
@@ -110,7 +115,7 @@ Item {
                     f.s = Math.max(f.range[0], Math.min(f.range[1], w / f.baseW));
                 }
             }
-            onReleased: f.box ? Widgets.setBox(f.type, f.boxW, f.boxH) : f.sizes.length ? Widgets.setSize(f.type, f.size) : Widgets.resize(f.type, f.s)
+            onReleased: f.box ? Widgets.setBox(f.key, f.boxW, f.boxH) : f.sizes.length ? Widgets.setSize(f.key, f.size) : Widgets.resize(f.key, f.s)
         }
         // while dragging a sized widget: which layout it's on
         Rectangle {
@@ -128,7 +133,7 @@ Item {
         width: Theme.s(24); height: Theme.s(24); radius: Theme.s(12)
         hoverFill: false
         color: Theme.text
-        onClicked: Widgets.remove(f.type)
+        onClicked: Widgets.remove(f.key)
         Rectangle { anchors.centerIn: parent; width: Theme.s(12); height: Theme.s(2.4); radius: 1; color: Theme.ink }
     }
 }

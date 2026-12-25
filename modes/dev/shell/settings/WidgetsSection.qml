@@ -83,14 +83,31 @@ ColumnLayout {
         Repeater {
             model: Widgets.catalog
             delegate: SRow {
+                id: wrow
                 required property var modelData
                 required property int index
+                readonly property bool isMulti: !!modelData.multi
+                readonly property int noteCount: isMulti ? Widgets.countOf(modelData.type) : 0
                 last: index === Widgets.catalog.length - 1
                 label: modelData.label
+                sub: isMulti
+                    ? (noteCount === 0 ? "Add multiple sticky notes or checklists" : (noteCount + (noteCount === 1 ? " note on desktop" : " notes on desktop")))
+                    : ""
+                HoverButton {
+                    visible: wrow.isMulti
+                    enabled: Widgets.enabled
+                    opacity: enabled ? 1 : 0.4
+                    implicitWidth: newLbl.implicitWidth + Theme.s(24); implicitHeight: Theme.s(30); radius: Theme.s(9)
+                    hoverFill: false
+                    color: Theme.white(hovered ? 0.14 : 0.08)
+                    onClicked: Widgets.add(wrow.modelData.type)
+                    Text { id: newLbl; anchors.centerIn: parent; text: "+ New"; color: Theme.text; font.family: Theme.sans; font.pixelSize: Theme.s(12); font.weight: Font.Medium }
+                }
                 SToggle {
+                    visible: !wrow.isMulti
                     interactive: Widgets.enabled
-                    on: Widgets.has(parent.parent.modelData.type)
-                    onToggled: on ? Widgets.remove(parent.parent.modelData.type) : Widgets.add(parent.parent.modelData.type)
+                    on: Widgets.has(wrow.modelData.type)
+                    onToggled: on ? Widgets.remove(wrow.modelData.type) : Widgets.add(wrow.modelData.type)
                 }
             }
         }
@@ -394,6 +411,119 @@ ColumnLayout {
                 options: [{ label: "°F", value: "F" }, { label: "°C", value: "C" }]
                 value: Widgets.units
                 onPicked: v => Widgets.save({ units: v })
+            }
+        }
+    }
+
+    SCard {
+        title: "World clock"
+        SRow {
+            label: "Add city or time zone"
+            sub: "Search by city or region (offline zoneinfo), then press Enter"
+            Rectangle {
+                implicitWidth: Theme.s(240); implicitHeight: Theme.s(34); radius: Theme.s(10)
+                color: Qt.rgba(0, 0, 0, 0.3)
+                border.width: 1; border.color: tzSearch.activeFocus ? Theme.accentLine : Theme.white(0.1)
+                TextInput {
+                    id: tzSearch
+                    anchors.fill: parent; anchors.leftMargin: Theme.s(12); anchors.rightMargin: Theme.s(12)
+                    verticalAlignment: TextInput.AlignVCenter
+                    clip: true
+                    color: Theme.text; font.family: Theme.sans; font.pixelSize: Theme.s(12)
+                    onAccepted: Widgets.findTimeZone(text)
+                    Text { visible: !tzSearch.text; anchors.verticalCenter: parent.verticalCenter; text: "Type a city, then Enter"; color: Theme.dim; font: tzSearch.font }
+                }
+            }
+        }
+        Repeater {
+            model: Widgets.tzResults
+            delegate: HoverButton {
+                required property var modelData
+                Layout.fillWidth: true
+                implicitHeight: Theme.s(38); radius: 0
+                onClicked: { Widgets.addClock(modelData); tzSearch.text = ""; }
+                Text { x: Theme.s(16); anchors.verticalCenter: parent.verticalCenter; text: parent.modelData.label + "  ·  " + parent.modelData.sub; color: Theme.text; font.family: Theme.sans; font.pixelSize: Theme.s(13) }
+            }
+        }
+        Repeater {
+            model: Widgets.clocks
+            delegate: Item {
+                id: cr
+                required property var modelData
+                required property int index
+                Layout.fillWidth: true
+                implicitHeight: Theme.s(46)
+                Rectangle { anchors.top: parent.top; width: parent.width; height: 1; color: Theme.white(0.06) }
+                Column {
+                    x: Theme.s(16); anchors.verticalCenter: parent.verticalCenter
+                    spacing: 1
+                    Text { text: cr.modelData.label; color: Theme.text; font.family: Theme.sans; font.pixelSize: Theme.s(13) }
+                    Text { text: cr.modelData.tz; color: Theme.muted; font.family: Theme.mono; font.pixelSize: Theme.s(11) }
+                }
+                Row {
+                    anchors.right: parent.right; anchors.rightMargin: Theme.s(12)
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: Theme.s(4)
+                    Repeater {
+                        model: [{ t: "↑", by: -1 }, { t: "↓", by: 1 }, { t: "×", by: 0 }]
+                        delegate: HoverButton {
+                            required property var modelData
+                            readonly property bool can: modelData.by === 0 || (cr.index + modelData.by >= 0 && cr.index + modelData.by < Widgets.clocks.length)
+                            width: Theme.s(28); height: Theme.s(28); radius: Theme.s(8)
+                            enabled: can
+                            opacity: can ? 1 : 0.3
+                            onClicked: modelData.by === 0 ? Widgets.removeClock(cr.index) : Widgets.moveClock(cr.index, modelData.by)
+                            Text { anchors.centerIn: parent; text: parent.modelData.t; color: Theme.text2; font.family: Theme.sans; font.pixelSize: Theme.s(14) }
+                        }
+                    }
+                }
+            }
+        }
+        SRow {
+            last: true
+            label: "24-hour time"
+            SToggle { on: Widgets.clock24h; onToggled: Widgets.save({ clock24h: !on }) }
+        }
+    }
+
+    SCard {
+        title: "Containers & services"
+        SRow {
+            last: Widgets.serviceUnits.length === 0
+            label: "Watch systemd unit"
+            sub: "Docker/Podman containers show automatically; add units like docker or user:syncthing"
+            Rectangle {
+                implicitWidth: Theme.s(240); implicitHeight: Theme.s(34); radius: Theme.s(10)
+                color: Qt.rgba(0, 0, 0, 0.3)
+                border.width: 1; border.color: unitIn.activeFocus ? Theme.accentLine : Theme.white(0.1)
+                TextInput {
+                    id: unitIn
+                    anchors.fill: parent; anchors.leftMargin: Theme.s(12); anchors.rightMargin: Theme.s(12)
+                    verticalAlignment: TextInput.AlignVCenter
+                    clip: true
+                    color: Theme.text; font.family: Theme.mono; font.pixelSize: Theme.s(12)
+                    onAccepted: { Widgets.addServiceUnit(text); text = ""; }
+                    Text { visible: !unitIn.text; anchors.verticalCenter: parent.verticalCenter; text: "Unit name, then Enter"; color: Theme.dim; font: unitIn.font }
+                }
+            }
+        }
+        Repeater {
+            model: Widgets.serviceUnits
+            delegate: Item {
+                id: ur
+                required property var modelData
+                required property int index
+                Layout.fillWidth: true
+                implicitHeight: Theme.s(42)
+                Rectangle { anchors.top: parent.top; width: parent.width; height: 1; color: Theme.white(0.06) }
+                Text { x: Theme.s(16); anchors.verticalCenter: parent.verticalCenter; text: ur.modelData; color: Theme.text; font.family: Theme.mono; font.pixelSize: Theme.s(12) }
+                HoverButton {
+                    anchors.right: parent.right; anchors.rightMargin: Theme.s(12)
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Theme.s(28); height: Theme.s(28); radius: Theme.s(8)
+                    onClicked: Widgets.removeServiceUnit(ur.index)
+                    Text { anchors.centerIn: parent; text: "×"; color: Theme.text2; font.family: Theme.sans; font.pixelSize: Theme.s(14) }
+                }
             }
         }
     }

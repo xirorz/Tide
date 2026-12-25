@@ -20,53 +20,83 @@ PanelWindow {
     WlrLayershell.keyboardFocus: WlrKeyboardFocus.OnDemand
 
     // where each widget goes before you move it (the design's layout, 1440 × 900)
-    function defaultPos(type) {
+    function defaultPos(type, idx) {
         const s = Theme.s, right = width - s(56) - s(360);
-        return ({ clock: [s(56), s(96)], weather: [s(56), s(290)], nowplaying: [s(56), s(488)], notes: [s(56), s(678)],
-                  calendar: [right, s(96)], status: [right, s(596)], system: [right - s(384), s(96)], printer: [right - s(464), s(96)] })[type] || [s(56), s(96)];
+        if (type === "notes") {
+            const off = (idx || 0) * s(28);
+            return [s(56) + off, Math.max(s(96), s(678) - Math.min(off, s(220)))];
+        }
+        return ({
+            clock: [s(56), s(96)],
+            weather: [s(56), s(290)],
+            nowplaying: [s(56), s(488)],
+            calendar: [right, s(96)],
+            status: [right, s(596)],
+            system: [right - s(384), s(96)],
+            printer: [right - s(464), s(96)],
+            timer: [right - s(344), s(360)],
+            worldclock: [s(440), s(96)],
+            containers: [right - s(384), s(480)]
+        })[type] || [s(56), s(96)];
     }
 
     Repeater {
         model: Widgets.items
         delegate: WidgetFrame {
             required property var modelData
+            required property int index
+            readonly property int dupIndex: {
+                let n = 0;
+                for (let i = 0; i < index; i++) {
+                    if (Widgets.items[i] && Widgets.items[i].type === modelData.type) n++;
+                }
+                return n;
+            }
+            itemId: Widgets.itemKey(modelData)
             type: modelData.type
             s: modelData.s || 1
             size: Widgets.sizeOf(modelData)
             // a box widget saved before boxes: its old scale becomes its size
             boxW: modelData.w || 340 * (modelData.s || 1)
-            boxH: modelData.h || 150 * (modelData.s || 1)
-            x: modelData.x >= 0 ? Math.min(modelData.x, wl.width - width) : wl.defaultPos(modelData.type)[0]
-            y: modelData.y >= 0 ? Math.min(modelData.y, wl.height - height) : wl.defaultPos(modelData.type)[1]
+            boxH: modelData.h || 170 * (modelData.s || 1)
+            x: modelData.x >= 0 ? Math.min(modelData.x, wl.width - width) : wl.defaultPos(modelData.type, dupIndex)[0]
+            y: modelData.y >= 0 ? Math.min(modelData.y, wl.height - height) : wl.defaultPos(modelData.type, dupIndex)[1]
         }
     }
 
     // ---------- edit mode: the gallery and the toggle ----------
     SpringPopup {
-        transformOrigin: Item.Bottom
         presented: Widgets.editing && gallery.count > 0
+        transformOrigin: Item.Bottom
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: parent.bottom; anchors.bottomMargin: Theme.s(84)
-        width: galleryRow.implicitWidth + Theme.s(24); height: Theme.s(108)
+        width: Math.min(wl.width - Theme.s(64), galleryRow.implicitWidth + Theme.s(24)); height: Theme.s(108)
         Surface { anchors.fill: parent; kind: "panel"; glass: Widgets.cardGlass; radius: Theme.s(22); useShadowLayer: false }
-        Row {
-            id: galleryRow
-            x: Theme.s(12); y: Theme.s(12)
-            spacing: Theme.s(10)
-            Repeater {
-                id: gallery
-                model: Widgets.catalog.filter(c => !Widgets.has(c.type))
-                delegate: HoverButton {
-                    required property var modelData
-                    width: Theme.s(104); height: Theme.s(84); radius: Theme.s(14)
-                    hoverFill: false
-                    color: hovered ? Theme.white(0.14) : Theme.white(0.08)
-                    onClicked: Widgets.add(modelData.type)
-                    Column {
-                        anchors.centerIn: parent
-                        spacing: Theme.s(8)
-                        Icon { anchors.horizontalCenter: parent.horizontalCenter; path: parent.parent.modelData.icon; size: Theme.s(20); color: Theme.soft }
-                        Text { anchors.horizontalCenter: parent.horizontalCenter; text: parent.parent.modelData.label; color: Theme.soft; font.family: Theme.sans; font.pixelSize: Theme.s(11) }
+        Flickable {
+            anchors.fill: parent
+            anchors.margins: Theme.s(12)
+            contentWidth: galleryRow.implicitWidth
+            contentHeight: Theme.s(84)
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            Row {
+                id: galleryRow
+                spacing: Theme.s(10)
+                Repeater {
+                    id: gallery
+                    model: Widgets.catalog.filter(c => c.multi || !Widgets.has(c.type))
+                    delegate: HoverButton {
+                        required property var modelData
+                        width: Theme.s(104); height: Theme.s(84); radius: Theme.s(14)
+                        hoverFill: false
+                        color: hovered ? Theme.white(0.14) : Theme.white(0.08)
+                        onClicked: Widgets.add(modelData.type)
+                        Column {
+                            anchors.centerIn: parent
+                            spacing: Theme.s(8)
+                            Icon { anchors.horizontalCenter: parent.horizontalCenter; path: parent.parent.modelData.icon; size: Theme.s(20); color: Theme.soft }
+                            Text { anchors.horizontalCenter: parent.horizontalCenter; text: parent.parent.modelData.label; color: Theme.soft; font.family: Theme.sans; font.pixelSize: Theme.s(11) }
+                        }
                     }
                 }
             }
