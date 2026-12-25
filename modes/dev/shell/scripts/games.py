@@ -643,10 +643,16 @@ def active_status(tracked_raw):
     pc_specs = []
     for g in manual_items if isinstance(manual_items, list) else []:
         prog = os.path.expanduser(g.get("program", ""))
-        if not prog:
-            continue
-        prog_norm = os.path.normpath(prog)
-        pc_specs.append(("pc:" + g.get("id", prog), prog, prog_norm, os.path.realpath(prog_norm), os.path.basename(prog_norm)))
+        gid = "pc:" + g.get("id", prog)
+        progs = [prog] if prog else []
+        extra = g.get("matchPrograms")
+        if isinstance(extra, list):
+            for ep in extra:
+                if isinstance(ep, str) and ep:
+                    progs.append(os.path.expanduser(ep))
+        for p in progs:
+            p_norm = os.path.normpath(p)
+            pc_specs.append((gid, p, p_norm, os.path.realpath(p_norm), os.path.basename(p_norm)))
 
     # External / CLI-launched emulator games (folder + hint aware; zero os.walk)
     try:

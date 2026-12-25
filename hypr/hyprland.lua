@@ -91,6 +91,8 @@ hl.bind("SUPER + C", hl.dsp.global("tide:calculator"))
 hl.bind("SUPER + D", hl.dsp.global("tide:controlcenter"))
 hl.bind("SUPER + V", hl.dsp.global("tide:clipboard"))
 hl.bind("SUPER + S", hl.dsp.global("tide:capture"))
+hl.bind("F11", hl.dsp.exec_cmd("sh " .. TIDE .. "/modes/dev/shell/scripts/capture/screenshot.sh c"))  -- Screenshot screen under cursor
+hl.bind("F12", hl.dsp.exec_cmd("bash " .. TIDE .. "/modes/dev/shell/scripts/record.sh toggle-cursor"))  -- Record window under cursor (toggle)
 hl.bind("SUPER + ESCAPE", hl.dsp.global("tide:power"))
 hl.bind("SUPER + G", hl.dsp.global("tide:games"))
 hl.bind("CTRL + SHIFT + ESCAPE", hl.dsp.global("tide:resources"))

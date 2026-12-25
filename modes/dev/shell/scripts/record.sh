@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Record the screen with gpu-screen-recorder.
-#   record.sh region | window | screen <monitor> | stop | alive | status
+#   record.sh region | window | screen <monitor> | toggle-cursor | stop | alive | status
 # Tells the island when recording starts and ends (the red recording pill).
 set -u
 
@@ -130,6 +130,251 @@ abort_untracked_child() {
     wait "$pid" 2>/dev/null || true
 }
 
+stop_recorder() {
+    recorder_state
+    local rc=$?
+    if [[ "$rc" -eq 2 ]]; then
+        return 2
+    elif [[ "$rc" -eq 1 ]]; then
+        remove_pid_file_if_owned "$rec_pid" "$rec_start"
+        return 0
+    fi
+    if ! kill -INT "$rec_pid" 2>/dev/null; then
+        if is_tracked_recorder "$rec_pid" "$rec_start"; then
+            echo "record.sh: could not signal recorder (pid $rec_pid)" >&2
+            return 1
+        fi
+        if kill -0 "$rec_pid" 2>/dev/null && ! proc_stat_info "$rec_pid" >/dev/null 2>&1; then
+            echo "record.sh: cannot verify recorder status (pid $rec_pid)" >&2
+            return 2
+        fi
+        remove_pid_file_if_owned "$rec_pid" "$rec_start"
+        return 0
+    fi
+    local i
+    for ((i = 0; i < 50; i++)); do
+        if ! is_tracked_recorder "$rec_pid" "$rec_start"; then
+            if kill -0 "$rec_pid" 2>/dev/null && ! proc_stat_info "$rec_pid" >/dev/null 2>&1; then
+                echo "record.sh: cannot verify recorder status (pid $rec_pid)" >&2
+                return 2
+            fi
+            remove_pid_file_if_owned "$rec_pid" "$rec_start"
+            return 0
+        fi
+        sleep 0.1
+    done
+    echo "record.sh: recorder (pid $rec_pid) did not stop within 5s" >&2
+    return 1
+}
+
+cursor_target() {
+    python3 -I -c '
+import json, subprocess, sys
+pos = json.loads(subprocess.check_output(["hyprctl", "cursorpos", "-j"], text=True))
+mons = json.loads(subprocess.check_output(["hyprctl", "monitors", "-j"], text=True))
+clients = json.loads(subprocess.check_output(["hyprctl", "clients", "-j"], text=True))
+cx, cy = float(pos.get("x", 0)), float(pos.get("y", 0))
+mon = None
+for m in mons:
+    if m.get("disabled"):
+        continue
+    sc = float(m.get("scale") or 1)
+    tr = int(m.get("transform") or 0)
+    mw, mh = float(m.get("width", 0)) / sc, float(m.get("height", 0)) / sc
+    if tr in (1, 3, 5, 7):
+        mw, mh = mh, mw
+    mx, my = float(m.get("x", 0)), float(m.get("y", 0))
+    if mx <= cx < mx + mw and my <= cy < my + mh:
+        mon = m
+        break
+if not mon:
+    for m in mons:
+        if not m.get("disabled") and m.get("focused"):
+            mon = m
+            break
+if not mon:
+    sys.exit(1)
+
+mon_name = mon.get("name", "screen")
+ws_id = (mon.get("activeWorkspace") or {}).get("id")
+sc = float(mon.get("scale") or 1)
+tr = int(mon.get("transform") or 0)
+mw, mh = float(mon.get("width", 0)) / sc, float(mon.get("height", 0)) / sc
+if tr in (1, 3, 5, 7):
+    mw, mh = mh, mw
+
+cands = []
+for c in clients:
+    if not c.get("mapped") or c.get("hidden"):
+        continue
+    if ws_id is not None and (c.get("workspace") or {}).get("id") != ws_id:
+        continue
+    at, sz = c.get("at") or [], c.get("size") or []
+    if len(at) < 2 or len(sz) < 2 or sz[0] <= 0 or sz[1] <= 0:
+        continue
+    x, y, w, h = float(at[0]), float(at[1]), float(sz[0]), float(sz[1])
+    if x <= cx < x + w and y <= cy < y + h:
+        cands.append(c)
+
+if not cands:
+    print(f"screen\t{mon_name}\t{mon_name}\t{mon_name}")
+    sys.exit(0)
+
+cands.sort(key=lambda c: (0 if c.get("floating") else 1, int(c.get("focusHistoryID") or 9999)))
+win = cands[0]
+label = (win.get("title") or win.get("class") or mon_name).replace("\t", " ").replace("\n", " ").strip()
+if len(label) > 48:
+    label = label[:45] + "..."
+at, sz = win["at"], win["size"]
+w, h = int(sz[0]), int(sz[1])
+is_fs = bool((win.get("fullscreen") or 0) > 0 or (win.get("fullscreenClient") or 0) > 0)
+if is_fs or (w >= mw * 0.98 and h >= mh * 0.98):
+    print(f"screen\t{mon_name}\t{label} ({mon_name})\t{mon_name}")
+else:
+    print(f"region\t{w}x{h}+{int(at[0])}+{int(at[1])}\t{label}\t{mon_name}")
+'
+}
+
+resolve_monitor() {
+    python3 -I -c '
+import json, re, subprocess, sys
+mode, spec = sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else ""
+mons = json.loads(subprocess.check_output(["hyprctl", "monitors", "-j"], text=True))
+if mode == "screen":
+    if spec and spec != "screen":
+        print(spec)
+        sys.exit(0)
+    for m in mons:
+        if not m.get("disabled") and m.get("focused"):
+            print(m.get("name", ""))
+            sys.exit(0)
+elif mode == "window":
+    w = json.loads(subprocess.check_output(["hyprctl", "activewindow", "-j"], text=True))
+    mid = w.get("monitor")
+    for m in mons:
+        if m.get("id") == mid and m.get("name"):
+            print(m["name"])
+            sys.exit(0)
+elif mode == "region":
+    k = re.match(r"^(\d+)x(\d+)\+(-?\d+)\+(-?\d+)$", spec)
+    if k:
+        cx = int(k.group(3)) + int(k.group(1)) / 2.0
+        cy = int(k.group(4)) + int(k.group(2)) / 2.0
+        for m in mons:
+            if m.get("disabled"):
+                continue
+            sc = float(m.get("scale") or 1)
+            tr = int(m.get("transform") or 0)
+            mw, mh = float(m.get("width", 0)) / sc, float(m.get("height", 0)) / sc
+            if tr in (1, 3, 5, 7):
+                mw, mh = mh, mw
+            mx, my = float(m.get("x", 0)), float(m.get("y", 0))
+            if mx <= cx < mx + mw and my <= cy < my + mh:
+                print(m.get("name", ""))
+                sys.exit(0)
+for m in mons:
+    if not m.get("disabled") and m.get("focused") and m.get("name"):
+        print(m["name"])
+        break
+' "$1" "${2:-}" 2>/dev/null
+}
+
+monitor_is_hdr() {
+    local target_mon="${1:-}"
+    [[ -n "$target_mon" ]] || return 1
+    python3 -I -c '
+import json, re, shutil, subprocess, sys
+target = sys.argv[1]
+
+def check_modetest(text):
+    conn = None
+    prop = ""
+    wait_blob = False
+    for raw in text.splitlines():
+        m = re.match(r"^\d+\s+\d+\s+(?:connected|disconnected)\s+(\S+)", raw)
+        if m:
+            conn = m.group(1)
+            prop = ""
+            wait_blob = False
+            continue
+        if conn != target:
+            continue
+        mp = re.match(r"^\s+\d+\s+(Colorspace|HDR_OUTPUT_METADATA):", raw)
+        if mp:
+            prop = mp.group(1)
+            wait_blob = False
+            continue
+        if re.match(r"^\s+\d+\s+\S+:", raw):
+            prop = ""
+            wait_blob = False
+            continue
+        s = raw.strip()
+        if prop == "Colorspace" and s.startswith("value:"):
+            val = s.split(":", 1)[1].strip()
+            if val in ("9", "10"):
+                return True
+        elif prop == "HDR_OUTPUT_METADATA":
+            if s.startswith("value:"):
+                wait_blob = True
+                rest = s.split(":", 1)[1].strip()
+                if rest and rest.strip("0"):
+                    return True
+            elif wait_blob:
+                if re.fullmatch(r"[0-9a-fA-F]+", s):
+                    if s.strip("0"):
+                        return True
+                elif s:
+                    wait_blob = False
+    return None
+
+if shutil.which("modetest"):
+    outputs = []
+    for drv in ("amdgpu", "i915", "xe", "nvidia-drm"):
+        r = subprocess.run(["modetest", "-M", drv, "-c"], capture_output=True, text=True, timeout=2)
+        if r.returncode == 0 and r.stdout:
+            res = check_modetest(r.stdout)
+            if res is True:
+                sys.exit(0)
+            elif res is False:
+                outputs.append(False)
+    r = subprocess.run(["modetest", "-c"], capture_output=True, text=True, timeout=2)
+    if r.returncode == 0 and r.stdout:
+        res = check_modetest(r.stdout)
+        if res is True:
+            sys.exit(0)
+
+# Fallback: Hyprland monitor preset
+try:
+    mons = json.loads(subprocess.check_output(["hyprctl", "monitors", "-j"], text=True, timeout=2))
+    for m in mons:
+        if m.get("name") == target and m.get("colorManagementPreset") in ("hdr", "hdredid"):
+            sys.exit(0)
+except Exception:
+    pass
+sys.exit(1)
+' "$target_mon" 2>/dev/null
+}
+
+pick_hdr_codec() {
+    gpu-screen-recorder --info 2>/dev/null | python3 -I -c '
+import sys
+in_codecs = False
+codecs = set()
+for line in sys.stdin:
+    s = line.strip()
+    if s.startswith("section="):
+        in_codecs = (s == "section=video_codecs")
+    elif in_codecs and s:
+        codecs.add(s)
+for pref in ("hevc_hdr", "av1_hdr"):
+    if pref in codecs:
+        print(pref)
+        break
+' 2>/dev/null
+}
+
+notify_label=""
+rec_mon=""
 case "${1:-}" in
     alive)
         recorder_state
@@ -165,43 +410,33 @@ case "${1:-}" in
         fi
         ;;
     stop)
-        recorder_state
+        stop_recorder
+        exit $?
+        ;;
+    toggle-cursor)
+        recorder_state 2>/dev/null
         rc=$?
-        if [[ "$rc" -eq 2 ]]; then
-            exit 2
+        if [[ "$rc" -eq 0 ]]; then
+            stop_recorder
+            rc=$?
+            "$HOME/.config/Tide/bin/tide-qs" -p "$shell_dir" ipc call recording stopped >/dev/null 2>&1 || true
+            exit "$rc"
         elif [[ "$rc" -eq 1 ]]; then
             remove_pid_file_if_owned "$rec_pid" "$rec_start"
-            exit 0
         fi
-        if ! kill -INT "$rec_pid" 2>/dev/null; then
-            if is_tracked_recorder "$rec_pid" "$rec_start"; then
-                echo "record.sh: could not signal recorder (pid $rec_pid)" >&2
-                exit 1
-            fi
-            if kill -0 "$rec_pid" 2>/dev/null && ! proc_stat_info "$rec_pid" >/dev/null 2>&1; then
-                echo "record.sh: cannot verify recorder status (pid $rec_pid)" >&2
-                exit 2
-            fi
-            remove_pid_file_if_owned "$rec_pid" "$rec_start"
-            exit 0
+        IFS=$'\t' read -r rec_kind rec_spec notify_label rec_mon < <(cursor_target) || exit 1
+        if [[ "$rec_kind" == "screen" ]]; then
+            target=(-w "$rec_spec")
+        elif [[ "$rec_kind" == "region" ]]; then
+            target=(-w region -region "$rec_spec")
+        else
+            exit 1
         fi
-        for ((i = 0; i < 50; i++)); do
-            if ! is_tracked_recorder "$rec_pid" "$rec_start"; then
-                if kill -0 "$rec_pid" 2>/dev/null && ! proc_stat_info "$rec_pid" >/dev/null 2>&1; then
-                    echo "record.sh: cannot verify recorder status (pid $rec_pid)" >&2
-                    exit 2
-                fi
-                remove_pid_file_if_owned "$rec_pid" "$rec_start"
-                exit 0
-            fi
-            sleep 0.1
-        done
-        echo "record.sh: recorder (pid $rec_pid) did not stop within 5s" >&2
-        exit 1
         ;;
     region)
         geo=$(slurp -f "%wx%h+%x+%y") || exit 0
         [[ -n "$geo" ]] || exit 0
+        rec_mon=$(resolve_monitor region "$geo" || true)
         target=(-w region -region "$geo")
         ;;
     window)
@@ -211,13 +446,15 @@ sz, at = w.get("size") or [], w.get("at") or []
 if len(sz) < 2 or len(at) < 2 or sz[0] <= 0 or sz[1] <= 0:
     sys.exit(1)
 print("%dx%d+%d+%d" % (sz[0], sz[1], at[0], at[1]))') || exit 0
+        rec_mon=$(resolve_monitor window || true)
         target=(-w region -region "$geo")
         ;;
     screen)
+        rec_mon=$(resolve_monitor screen "${2:-screen}" || true)
         target=(-w "${2:-screen}")
         ;;
     *)
-        echo "usage: record.sh region | window | screen <monitor> | stop | alive | status" >&2
+        echo "usage: record.sh region | window | screen <monitor> | toggle-cursor | stop | alive | status" >&2
         exit 1
         ;;
 esac
@@ -263,9 +500,19 @@ forward_sig() {
 trap cleanup EXIT
 trap forward_sig INT TERM
 
+is_hdr=0
+codec_args=(-q ultra -cr full -fm cfr)
+if [[ -n "$rec_mon" ]] && monitor_is_hdr "$rec_mon"; then
+    hdr_codec=$(pick_hdr_codec)
+    if [[ -n "$hdr_codec" ]]; then
+        is_hdr=1
+        codec_args=(-k "$hdr_codec" -bm cbr -q 45000 -cr limited -fm cfr)
+    fi
+fi
+
 # Temporarily enable monitor mode so the child keeps default SIGINT/SIGQUIT handling.
 set -m
-gpu-screen-recorder "${target[@]}" -q ultra -a default_output -ac opus -cr full -f 60 -o "$out" < /dev/null &
+gpu-screen-recorder "${target[@]}" -a default_output -ac opus "${codec_args[@]}" -f 60 -o "$out" < /dev/null &
 rec_pid=$!
 set +m
 
@@ -306,6 +553,11 @@ if ! "$HOME/.config/Tide/bin/tide-qs" -p "$shell_dir" ipc call recording startMa
     exit 1
 fi
 notified_start=1
+if [[ -n "$notify_label" ]] && command -v notify-send >/dev/null 2>&1; then
+    hdr_tag=""
+    [[ "$is_hdr" == 1 ]] && hdr_tag=" (HDR)"
+    notify-send -t 2500 -a "Screen Recording" -- "Recording started" "$notify_label$hdr_tag · Press F12 to stop" >/dev/null 2>&1 || true
+fi
 
 rc=0
 while true; do
@@ -317,4 +569,9 @@ while true; do
         break
     fi
 done
+if [[ -s "$out" ]] && command -v notify-send >/dev/null 2>&1; then
+    hdr_tag=""
+    [[ "$is_hdr" == 1 ]] && hdr_tag=" (HDR)"
+    notify-send -t 4000 -a "Screen Recording" -- "Recording saved" "$(basename "$out")$hdr_tag in $save_dir" >/dev/null 2>&1 || true
+fi
 exit "$rc"

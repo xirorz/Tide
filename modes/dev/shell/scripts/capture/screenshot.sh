@@ -1,6 +1,8 @@
 #!/usr/bin/env sh
 
-sleep 0.5
+if [ "$1" != "c" ]; then
+    sleep 0.5
+fi
 
 if [ -z "$XDG_PICTURES_DIR" ]; then
     XDG_PICTURES_DIR="$HOME/Pictures"
@@ -17,14 +19,53 @@ print_error() {
     cat <<EOF
     ./screenshot.sh <action> [mockup]
     ...valid actions are...
+        c  : print screen under mouse cursor
         p  : print selected screen
         s  : snip selected region
         w  : snip focused window
 EOF
 }
 
+cursor_monitor() {
+    command -v hyprctl >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1 || return 1
+    python3 -I -c '
+import json, subprocess
+pos = json.loads(subprocess.check_output(["hyprctl", "cursorpos", "-j"], text=True))
+mons = json.loads(subprocess.check_output(["hyprctl", "monitors", "-j"], text=True))
+cx, cy = pos.get("x", 0), pos.get("y", 0)
+pick = ""
+for m in mons:
+    if m.get("disabled"):
+        continue
+    sc = float(m.get("scale") or 1)
+    tr = int(m.get("transform") or 0)
+    w, h = float(m.get("width", 0)) / sc, float(m.get("height", 0)) / sc
+    if tr in (1, 3, 5, 7):
+        w, h = h, w
+    mx, my = float(m.get("x", 0)), float(m.get("y", 0))
+    if mx <= cx < mx + w and my <= cy < my + h:
+        pick = m.get("name", "")
+        break
+if not pick:
+    for m in mons:
+        if not m.get("disabled") and m.get("focused"):
+            pick = m.get("name", "")
+            break
+if pick:
+    print(pick)
+' 2>/dev/null
+}
+
 rc=0
 case $1 in
+    c)
+        mon=$(cursor_monitor || true)
+        if [ -n "$mon" ] && command -v grim >/dev/null 2>&1; then
+            grim -o "$mon" "$full_path" || rc=$?
+        else
+            hyprshot -s -m output -m active -o "$save_dir" -f "$save_file" || rc=$?
+        fi
+        ;;
     p)
         hyprshot -s -m output -o "$save_dir" -f "$save_file" || rc=$?
         ;;
