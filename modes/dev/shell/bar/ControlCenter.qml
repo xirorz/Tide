@@ -43,14 +43,28 @@ Item {
             wifiProc.running = true;
             savedProc.running = true;
             cc.refreshMonBrightness();
-            pwFor = ""; pwError = ""; optsFor = ""; btOptsFor = "";
+            pwFor = ""; pwError = ""; optsFor = ""; wifiError = ""; btOptsFor = ""; btConnectError = "";
             forceActiveFocus();
+        } else {
+            btConnectDelay.stop();
+            btRetryTimer.stop();
+            wifiError = "";
+            btConnectError = "";
         }
         Notifications.markSeen();
     }
 
     property string expand: ""          // "" | "net" | "bt" | "out" | "in" | "movie"
-    onExpandChanged: if (expand !== "bt") btOptsFor = ""
+    onExpandChanged: {
+        if (expand !== "bt") btOptsFor = "";
+        if (expand === "net") {
+            netProc.running = true;
+            savedProc.running = true;
+            cc.rescanWifi();
+        } else {
+            pwFor = ""; pwError = ""; optsFor = ""; wifiError = "";
+        }
+    }
 
     // ---------- helpers ----------
     readonly property string onBg: Theme.accent
@@ -63,6 +77,9 @@ Item {
     property string wifiDevice: ""
     property string ssid: ""
     property var wifiRows: []
+    property bool wifiScanning: false
+    property bool wifiRefreshPending: false
+    property string _wifiSig: ""
 
     function nmSplit(line) {
         // nmcli -t escapes ':' inside values as '\:'
@@ -94,55 +111,176 @@ Item {
     }
     Process {
         id: wifiProc
-        command: ["nmcli", "-t", "-f", "IN-USE,SSID,SECURITY", "device", "wifi", "list"]
+        command: ["nmcli", "-t", "-f", "IN-USE,SSID,SECURITY,SIGNAL", "device", "wifi", "list"]
         stdout: StdioCollector {
             onStreamFinished: {
+                if (cc.pwFor !== "" || cc.pwBusy) {
+                    cc.wifiRefreshPending = true;
+                    return;
+                }
                 // a network is listed once per access point: one row each, connected if
-                // any of its access points is the one in use
+                // any of its access points is the one in use, keeping the strongest signal
                 const seen = {}, rows = [];
                 for (const l of text.split("\n")) {
                     const f = cc.nmSplit(l);
                     if (!f[1]) continue;
-                    if (seen[f[1]]) { if (f[0] === "*") seen[f[1]].inUse = true; continue; }
-                    seen[f[1]] = { name: f[1], inUse: f[0] === "*", security: f[2] || "", secure: (f[2] || "") !== "" && f[2] !== "--" };
+                    const sig = Math.max(0, Math.min(100, parseInt(f[3], 10) || 0));
+                    if (seen[f[1]]) {
+                        if (f[0] === "*") seen[f[1]].inUse = true;
+                        if (sig > seen[f[1]].signal) seen[f[1]].signal = sig;
+                        if (!seen[f[1]].secure && (f[2] || "") !== "" && f[2] !== "--") {
+                            seen[f[1]].security = f[2] || "";
+                            seen[f[1]].secure = true;
+                        }
+                        continue;
+                    }
+                    seen[f[1]] = {
+                        name: f[1],
+                        inUse: f[0] === "*",
+                        security: f[2] || "",
+                        secure: (f[2] || "") !== "" && f[2] !== "--",
+                        signal: sig
+                    };
                     rows.push(seen[f[1]]);
                 }
-                rows.sort((a, b) => b.inUse - a.inUse);
-                cc.wifiRows = rows.slice(0, 8);
+                rows.sort((a, b) => {
+                    if (a.inUse !== b.inUse) return b.inUse - a.inUse;
+                    const aSaved = Boolean(cc.savedWifi[a.name]);
+                    const bSaved = Boolean(cc.savedWifi[b.name]);
+                    if (aSaved !== bSaved) return bSaved - aSaved;
+                    if (a.signal !== b.signal) return b.signal - a.signal;
+                    return a.name.localeCompare(b.name);
+                });
+                const sigStr = rows.map(r => r.name + "|" + (r.inUse ? 1 : 0) + "|" + r.security + "|" + Math.round(r.signal / 10)).join("\n");
+                if (sigStr === cc._wifiSig) return;
+                cc._wifiSig = sigStr;
+                const prevY = wifiFlick.contentY;
+                cc.wifiRows = rows;
+                const maxY = Math.max(0, wifiFlick.contentHeight - wifiFlick.height);
+                wifiFlick.contentY = Math.max(0, Math.min(prevY, maxY));
             }
         }
     }
+    Process {
+        id: wifiRescanProc
+        command: ["nmcli", "device", "wifi", "rescan"]
+        onRunningChanged: cc.wifiScanning = running
+        onExited: {
+            if (!wifiProc.running) wifiProc.running = true;
+        }
+    }
+    function rescanWifi() {
+        if (cc.wifiDevice !== "" && !wifiRescanProc.running) wifiRescanProc.running = true;
+        if (!wifiProc.running) wifiProc.running = true;
+    }
     Timer { interval: 5000; repeat: true; running: cc.open; onTriggered: netProc.running = true }
+    Timer {
+        id: wifiListTimer
+        interval: 4000
+        repeat: true
+        running: cc.open && cc.expand === "net" && cc.wifiDevice !== ""
+        onTriggered: if (!wifiProc.running) wifiProc.running = true
+    }
+    Timer {
+        id: wifiRescanTimer
+        interval: 10000
+        repeat: true
+        running: cc.open && cc.expand === "net" && cc.wifiDevice !== ""
+        onTriggered: if (!wifiRescanProc.running) wifiRescanProc.running = true
+    }
     // Wi-Fi networks with a saved profile connect with one click; a secured one without
     // opens the password box under its row (scripts/wifi-connect.sh)
     property var savedWifi: ({})
+    onSavedWifiChanged: {
+        cc._wifiSig = "";
+        if (cc.open && cc.expand === "net" && !wifiProc.running) wifiProc.running = true;
+    }
     Process {
         id: savedProc
-        // only profiles that have connected at least once count as saved: a failed
-        // first try (no password) leaves an empty profile behind, which isn't one
-        command: ["nmcli", "-t", "-f", "NAME,TYPE,TIMESTAMP", "connection", "show"]
+        // Map SSID -> most recently used saved profile name (ignoring timestamp=0 drafts)
+        command: ["python3", "-I", "-c",
+            "import json, subprocess\n" +
+            "def split_nm(line):\n" +
+            "    out, cur, i = [], '', 0\n" +
+            "    while i < len(line):\n" +
+            "        c = line[i]\n" +
+            "        if c == '\\\\' and i + 1 < len(line):\n" +
+            "            i += 1; cur += line[i]\n" +
+            "        elif c == ':':\n" +
+            "            out.append(cur); cur = ''\n" +
+            "        else:\n" +
+            "            cur += c\n" +
+            "        i += 1\n" +
+            "    out.append(cur)\n" +
+            "    return out\n" +
+            "r = subprocess.run(['nmcli', '-t', '-f', 'NAME,TYPE,TIMESTAMP', 'connection', 'show'], capture_output=True, text=True)\n" +
+            "best = {}\n" +
+            "for line in (r.stdout or '').splitlines():\n" +
+            "    f = split_nm(line)\n" +
+            "    if len(f) < 3 or f[1] != '802-11-wireless' or not f[2] or f[2] == '0':\n" +
+            "        continue\n" +
+            "    try: ts = int(f[2])\n" +
+            "    except ValueError: continue\n" +
+            "    sr = subprocess.run(['nmcli', '-g', '802-11-wireless.ssid', 'connection', 'show', 'id', f[0]], capture_output=True, text=True)\n" +
+            "    ssid = (sr.stdout or '').strip()\n" +
+            "    if ssid and (ssid not in best or ts > best[ssid][0]):\n" +
+            "        best[ssid] = (ts, f[0])\n" +
+            "print(json.dumps({k: v[1] for k, v in best.items()}))\n"
+        ]
         stdout: StdioCollector {
             onStreamFinished: {
-                const s = {};
-                for (const l of text.split("\n")) { const f = cc.nmSplit(l); if (f[1] === "802-11-wireless" && f[2] && f[2] !== "0") s[f[0]] = true; }
+                let s = {};
+                try {
+                    const parsed = JSON.parse((text || "{}").trim());
+                    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) s = parsed;
+                } catch (e) {}
                 cc.savedWifi = s;
             }
         }
     }
     property string pwFor: ""           // the network whose password box is open
+    onPwForChanged: {
+        if (pwFor === "" && wifiRefreshPending) {
+            wifiRefreshPending = false;
+            if (!wifiProc.running) wifiProc.running = true;
+        }
+    }
     property string pwError: ""
     property bool pwBusy: false
+    property string wifiConnecting: ""
+    property string wifiError: ""
+    property var _pendingConnect: null
     // the connected network: a click shows Disconnect and Forget under it
     property string optsFor: ""
+    Timer {
+        id: wifiFollowUp
+        interval: 1200
+        onTriggered: {
+            cc._wifiSig = "";
+            if (!netProc.running) netProc.running = true;
+            if (!wifiProc.running) wifiProc.running = true;
+            if (!savedProc.running) savedProc.running = true;
+            Net.refresh();
+        }
+    }
     function pickWifi(row) {
+        if (wifiAct.running || cc.wifiConnecting === row.name) return;
+        cc.wifiError = "";
         if (row.inUse) { pwFor = ""; optsFor = optsFor === row.name ? "" : row.name; return; }
         optsFor = "";
-        if (row.secure && !savedWifi[row.name]) {
+        const savedProfile = savedWifi[row.name] || "";
+        if (row.secure && !savedProfile) {
             pwError = "";
             pwFor = pwFor === row.name ? "" : row.name;
             return;
         }
-        connectTo(["device", "wifi", "connect", row.name], row.name);
+        if (savedProfile !== "") {
+            const args = ["--wait", "25", "connection", "up", "id", savedProfile].concat(cc.wifiDevice ? ["ifname", cc.wifiDevice] : []);
+            connectTo(args, row.name, row);
+        } else {
+            const args = ["--wait", "25", "device", "wifi", "connect", row.name].concat(cc.wifiDevice ? ["ifname", cc.wifiDevice] : []);
+            connectTo(args, row.name, row);
+        }
     }
     Process {
         id: joinProc
@@ -152,13 +290,26 @@ Item {
         stdout: StdioCollector { id: joinOut }
         onExited: code => {
             cc.pwBusy = false;
+            cc._wifiSig = "";
             netProc.running = true; wifiProc.running = true; savedProc.running = true;
             Net.refresh();
-            if (code === 0) { cc.pwFor = ""; cc.pwError = ""; }
+            wifiFollowUp.restart();
+            if (code === 0) { cc.pwFor = ""; cc.pwError = ""; cc.wifiError = ""; }
             else cc.pwError = joinOut.text.trim() || "Couldn't connect";
         }
     }
-    Process { id: wifiAct; onExited: { cc.optsFor = ""; netProc.running = true; wifiProc.running = true; savedProc.running = true; Net.refresh(); } }
+    Process {
+        id: wifiAct
+        onExited: {
+            cc.optsFor = "";
+            cc.wifiConnecting = "";
+            cc.wifiError = "";
+            cc._wifiSig = "";
+            netProc.running = true; wifiProc.running = true; savedProc.running = true;
+            Net.refresh();
+            wifiFollowUp.restart();
+        }
+    }
     function disconnectWifi() {
         if (!cc.wifiDevice) return;
         wifiAct.command = ["nmcli", "device", "disconnect", cc.wifiDevice];
@@ -180,14 +331,49 @@ Item {
     Process {
         id: connectProc
         property string label: ""
+        property var row: null
+        stdout: StdioCollector { id: connectOut }
+        stderr: StdioCollector { id: connectErr }
         onExited: (code, status) => {
-            netProc.running = true;
+            const label = connectProc.label;
+            const row = connectProc.row;
+            const errText = (connectErr.text.trim() || connectOut.text.trim());
+            if (cc._pendingConnect) {
+                const p = cc._pendingConnect;
+                cc._pendingConnect = null;
+                cc.connectTo(p.args, p.label, p.row);
+                return;
+            }
+            cc.wifiConnecting = "";
+            cc._wifiSig = "";
+            if (!netProc.running) netProc.running = true;
+            if (!wifiProc.running) wifiProc.running = true;
+            if (!savedProc.running) savedProc.running = true;
             Net.refresh();
-            if (code !== 0) Quickshell.execDetached(["notify-send", "-a", "Network", "--", "Couldn't connect", label + " needs a password or is out of range."]);
+            wifiFollowUp.restart();
+            if (code !== 0) {
+                if (row && row.secure && /secret|password|auth|psk|key/i.test(errText)) {
+                    cc.pwError = "Password required";
+                    cc.pwFor = row.name;
+                } else {
+                    const firstErr = errText ? errText.replace(/^Error:\s*/i, "").split("\n")[0] : "";
+                    cc.wifiError = "Couldn't connect to " + label + (firstErr ? ": " + firstErr : "");
+                    Quickshell.execDetached(["notify-send", "-a", "Network", "--", "Couldn't connect", label + " needs a password or is out of range."]);
+                }
+            }
         }
     }
-    function connectTo(args, label) {
+    function connectTo(args, label, row) {
+        if (connectProc.running) {
+            if (connectProc.label === label) return;
+            cc._pendingConnect = { args: args, label: label, row: row || null };
+            connectProc.running = false;
+            return;
+        }
+        cc.wifiError = "";
+        cc.wifiConnecting = label;
         connectProc.label = label;
+        connectProc.row = row || null;
         connectProc.command = ["nmcli"].concat(args);
         connectProc.running = true;
     }
@@ -202,9 +388,23 @@ Item {
     readonly property var btDevices: adapter ? adapter.devices.values.filter(d => d.paired || d.connected) : []
     readonly property int btConnected: btDevices.filter(d => d.connected).length
     readonly property string btSub: btOn ? "On · " + btConnected + (btConnected === 1 ? " device" : " devices") : "Off"
-    // looking for new devices while the Bluetooth list is open (stops when it closes or rebuilds)
-    readonly property bool btSearch: open && expand === "bt" && btOn
+    // Pause discovery while connecting so BlueZ inquiry/LE scans don't block BR/EDR paging
+    readonly property bool btSearch: open && expand === "bt" && btOn && btConnectingAddr === ""
     property var btScanAdapter: null
+    property string btConnectingAddr: ""
+    property var btConnectingDev: null
+    property string btConnectError: ""
+    property int btConnectAttempt: 0
+    onBtOnChanged: {
+        if (!btOn) {
+            btConnectDelay.stop();
+            btRetryTimer.stop();
+            btConnectingAddr = "";
+            btConnectingDev = null;
+            btConnectAttempt = 0;
+            btConnectError = "";
+        }
+    }
     function syncBtDiscovery() {
         if (btScanAdapter && (!btSearch || btScanAdapter !== adapter)) {
             btScanAdapter.discovering = false;
@@ -255,13 +455,99 @@ Item {
         btOptsFor = "";
         delete btAsked[d.address];
         btFailed = "";
+        btConnectError = "";
+        if (btConnectingAddr === d.address) {
+            btConnectDelay.stop();
+            btRetryTimer.stop();
+            btConnectingAddr = "";
+            btConnectingDev = null;
+            btConnectAttempt = 0;
+        }
         d.forget();
+    }
+    function btConnect(d) {
+        if (!d || !d.address || d.connected) return;
+        if (btConnectingAddr === d.address && (btConnectProc.running || btConnectDelay.running || btRetryTimer.running)) return;
+        btConnectDelay.stop();
+        btRetryTimer.stop();
+        btOptsFor = "";
+        btFailed = "";
+        btConnectError = "";
+        if (d.blocked) d.blocked = false;
+        if (!d.trusted) d.trusted = true;
+        const wasScanning = !!(adapter && adapter.discovering);
+        btConnectingDev = d;
+        btConnectingAddr = d.address;
+        btConnectAttempt = 1;
+        btConnectDelay.interval = wasScanning ? 350 : 50;
+        btConnectDelay.restart();
+    }
+    Timer {
+        id: btConnectDelay
+        interval: 350
+        onTriggered: {
+            if (!cc.btConnectingAddr || !cc.btOn) return;
+            if (cc.btConnectingDev && cc.btConnectingDev.connected) {
+                cc.btConnectingAddr = "";
+                cc.btConnectingDev = null;
+                cc.btConnectAttempt = 0;
+                return;
+            }
+            btConnectProc.command = ["timeout", "12", "bluetoothctl", "connect", cc.btConnectingAddr];
+            btConnectProc.running = true;
+        }
+    }
+    Timer {
+        id: btRetryTimer
+        interval: 700
+        onTriggered: {
+            if (!cc.btConnectingAddr || !cc.btOn) return;
+            if (cc.btConnectingDev && cc.btConnectingDev.connected) {
+                cc.btConnectingAddr = "";
+                cc.btConnectingDev = null;
+                cc.btConnectAttempt = 0;
+                return;
+            }
+            cc.btConnectAttempt++;
+            btConnectProc.command = ["timeout", "12", "bluetoothctl", "connect", cc.btConnectingAddr];
+            btConnectProc.running = true;
+        }
+    }
+    Process {
+        id: btConnectProc
+        onExited: code => {
+            const dev = cc.btConnectingDev;
+            const addr = cc.btConnectingAddr;
+            if (code === 0 || (dev && dev.connected)) {
+                cc.btConnectingAddr = "";
+                cc.btConnectingDev = null;
+                cc.btConnectAttempt = 0;
+                cc.btConnectError = "";
+            } else if (cc.btConnectAttempt < 2 && cc.btOn && dev && addr !== "") {
+                btRetryTimer.restart();
+            } else {
+                cc.btConnectError = dev ? (dev.name || dev.deviceName || addr) : addr;
+                cc.btConnectingAddr = "";
+                cc.btConnectingDev = null;
+                cc.btConnectAttempt = 0;
+            }
+        }
     }
     Instantiator {
         model: cc.adapter ? cc.adapter.devices : null
         delegate: Connections {
             required property var modelData
             target: modelData
+            function onConnectedChanged() {
+                if (modelData.connected && cc.btConnectingAddr === modelData.address) {
+                    btConnectDelay.stop();
+                    btRetryTimer.stop();
+                    cc.btConnectingAddr = "";
+                    cc.btConnectingDev = null;
+                    cc.btConnectAttempt = 0;
+                    cc.btConnectError = "";
+                }
+            }
             function onPairedChanged() {
                 if (!modelData.paired) return;
                 if (BtAgent.ask && BtAgent.ask.kind === "display") BtAgent.ask = null;
@@ -502,87 +788,149 @@ Item {
                     rowHeight: Theme.s(46)
                     icon: Icons.ethernet
                     title: "Ethernet"
-                    sub: cc.ethSub
+                    sub: cc.wifiConnecting === "Ethernet" ? "Connecting…" : cc.ethSub
                     trailing: cc.ethState === "connected" ? Icons.check : ""
                     trailingStroke: 2.2
                     trailingColor: Theme.text
                     onClicked: if (cc.ethDevice) cc.connectTo(["device", "connect", cc.ethDevice], "Ethernet")
                 }
-                SectionLabel { text: "Wi-Fi networks" }
-                Repeater {
-                    model: cc.wifiRows
-                    delegate: ColumnLayout {
-                        id: wrow
-                        required property var modelData
-                        readonly property bool connected: modelData.inUse
-                        readonly property bool asking: cc.pwFor === modelData.name
+                RowLayout {
+                    Layout.fillWidth: true
+                    SectionLabel {
                         Layout.fillWidth: true
-                        spacing: Theme.s(4)
-                        ListRow {
-                            rowHeight: Theme.s(42)
-                            icon: Icons.wifiArcs
-                            iconColor: wrow.connected ? Theme.text : Theme.muted
-                            title: wrow.modelData.name
-                            sub: wrow.connected ? "Connected" : cc.savedWifi[wrow.modelData.name] ? "Saved" : wrow.modelData.secure ? "Secured" : "Open"
-                            trailing: wrow.connected ? Icons.check : wrow.modelData.secure ? Icons.lock : Icons.chevronRight
-                            onClicked: cc.pickWifi(wrow.modelData)
+                        text: cc.wifiScanning ? "Wi-Fi networks · scanning…" : "Wi-Fi networks"
+                    }
+                    HoverButton {
+                        implicitWidth: Theme.s(26)
+                        implicitHeight: Theme.s(26)
+                        radius: Theme.s(8)
+                        enabled: cc.wifiDevice !== "" && !cc.wifiScanning
+                        opacity: cc.wifiScanning ? 0.45 : 1
+                        onClicked: cc.rescanWifi()
+                        Icon {
+                            anchors.centerIn: parent
+                            path: Icons.pRestart
+                            size: Theme.s(13)
+                            color: Theme.muted
                         }
-                        // connected: Disconnect, or Forget (removes the saved password too)
-                        Fold {
-                            expanded: wrow.connected && cc.optsFor === wrow.modelData.name
-                            Row {
-                                Layout.leftMargin: Theme.s(8)
-                                Layout.bottomMargin: Theme.s(4)
-                                spacing: Theme.s(8)
-                                SegmentButton { label: "Disconnect"; onClicked: cc.disconnectWifi() }
-                                SegmentButton { label: "Forget"; onClicked: cc.forgetWifi() }
-                            }
-                        }
-                        // the password box: Enter connects; a wrong password says so here
-                        Fold {
-                            expanded: wrow.asking
-                            Rectangle {
-                                Layout.fillWidth: true
-                                Layout.leftMargin: Theme.s(8); Layout.rightMargin: Theme.s(8)
-                                implicitHeight: Theme.s(36)
-                                radius: Math.min(Theme.s(18), Theme.s(10) * Theme.radiusScale)
-                                color: Qt.rgba(0, 0, 0, 0.3)
-                                border.width: 1
-                                border.color: cc.pwError ? Theme.red : pw.activeFocus ? Theme.accent : Theme.white(0.1)
-                                TextInput {
-                                    id: pw
-                                    anchors.fill: parent
-                                    anchors.leftMargin: Theme.s(12); anchors.rightMargin: Theme.s(84)
-                                    verticalAlignment: TextInput.AlignVCenter
-                                    clip: true
-                                    echoMode: TextInput.Password
-                                    enabled: !cc.pwBusy
-                                    color: Theme.text; font.family: Theme.mono; font.pixelSize: Theme.s(12)
-                                    readonly property bool promptOpen: wrow.asking && visible
-                                    onPromptOpenChanged: {
-                                        text = "";
-                                        if (promptOpen) Qt.callLater(function() { if (promptOpen && enabled) forceActiveFocus(); });
+                    }
+                }
+                T {
+                    visible: cc.wifiError !== ""
+                    Layout.fillWidth: true
+                    Layout.leftMargin: Theme.s(8); Layout.rightMargin: Theme.s(8)
+                    wrapMode: Text.WordWrap
+                    text: cc.wifiError
+                    px: Theme.s(11); color: Theme.red
+                }
+                Item {
+                    visible: cc.wifiRows.length > 0
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: Math.min(wifiCol.implicitHeight, Theme.s(260))
+                    Flickable {
+                        id: wifiFlick
+                        anchors.fill: parent
+                        contentWidth: width
+                        contentHeight: wifiCol.implicitHeight
+                        clip: true
+                        boundsBehavior: Flickable.StopAtBounds
+                        interactive: contentHeight > height
+                        ColumnLayout {
+                            id: wifiCol
+                            width: wifiFlick.width
+                            spacing: Theme.s(2)
+                            Repeater {
+                                model: cc.wifiRows
+                                delegate: ColumnLayout {
+                                    id: wrow
+                                    required property var modelData
+                                    readonly property bool connected: modelData.inUse
+                                    readonly property bool connecting: cc.wifiConnecting === modelData.name
+                                    readonly property bool disconnecting: wrow.connected && wifiAct.running
+                                    readonly property bool asking: cc.pwFor === modelData.name
+                                    Layout.fillWidth: true
+                                    spacing: Theme.s(4)
+                                    ListRow {
+                                        rowHeight: Theme.s(42)
+                                        icon: Icons.wifiArcs
+                                        iconColor: wrow.connected ? Theme.text : Theme.muted
+                                        title: wrow.modelData.name
+                                        sub: wrow.connecting ? "Connecting…"
+                                             : wrow.disconnecting ? "Disconnecting…"
+                                             : (wrow.connected ? "Connected" : cc.savedWifi[wrow.modelData.name] ? "Saved" : wrow.modelData.secure ? "Secured" : "Open") + (wrow.modelData.signal > 0 ? " · " + wrow.modelData.signal + "%" : "")
+                                        trailing: wrow.connected ? Icons.check : wrow.modelData.secure ? Icons.lock : Icons.chevronRight
+                                        onClicked: cc.pickWifi(wrow.modelData)
                                     }
-                                    onAccepted: cc.joinWifi(wrow.modelData, text)
-                                    Keys.onEscapePressed: { cc.pwFor = ""; cc.forceActiveFocus(); }
-                                    Text { visible: !pw.text; anchors.verticalCenter: parent.verticalCenter; text: "Password"; color: Theme.muted; font.family: Theme.sans; font.pixelSize: Theme.s(12) }
-                                }
-                                HoverButton {
-                                    anchors.right: parent.right; anchors.rightMargin: Theme.s(4)
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    width: Theme.s(74); height: Theme.s(28); radius: Theme.s(8)
-                                    color: Theme.white(0.07)
-                                    onClicked: cc.joinWifi(wrow.modelData, pw.text)
-                                    T { anchors.centerIn: parent; text: cc.pwBusy ? "Joining…" : "Join"; px: Theme.s(11); color: Theme.text2 }
+                                    // connected: Disconnect, or Forget (removes the saved password too)
+                                    Fold {
+                                        expanded: wrow.connected && cc.optsFor === wrow.modelData.name
+                                        Row {
+                                            Layout.leftMargin: Theme.s(8)
+                                            Layout.bottomMargin: Theme.s(4)
+                                            spacing: Theme.s(8)
+                                            SegmentButton { label: "Disconnect"; onClicked: cc.disconnectWifi() }
+                                            SegmentButton { label: "Forget"; onClicked: cc.forgetWifi() }
+                                        }
+                                    }
+                                    // the password box: Enter connects; a wrong password says so here
+                                    Fold {
+                                        expanded: wrow.asking
+                                        Rectangle {
+                                            Layout.fillWidth: true
+                                            Layout.leftMargin: Theme.s(8); Layout.rightMargin: Theme.s(8)
+                                            implicitHeight: Theme.s(36)
+                                            radius: Math.min(Theme.s(18), Theme.s(10) * Theme.radiusScale)
+                                            color: Qt.rgba(0, 0, 0, 0.3)
+                                            border.width: 1
+                                            border.color: cc.pwError ? Theme.red : pw.activeFocus ? Theme.accent : Theme.white(0.1)
+                                            TextInput {
+                                                id: pw
+                                                anchors.fill: parent
+                                                anchors.leftMargin: Theme.s(12); anchors.rightMargin: Theme.s(84)
+                                                verticalAlignment: TextInput.AlignVCenter
+                                                clip: true
+                                                echoMode: TextInput.Password
+                                                enabled: !cc.pwBusy
+                                                color: Theme.text; font.family: Theme.mono; font.pixelSize: Theme.s(12)
+                                                readonly property bool promptOpen: wrow.asking && visible
+                                                onPromptOpenChanged: {
+                                                    text = "";
+                                                    if (promptOpen) Qt.callLater(function() { if (promptOpen && enabled) forceActiveFocus(); });
+                                                }
+                                                onAccepted: cc.joinWifi(wrow.modelData, text)
+                                                Keys.onEscapePressed: { cc.pwFor = ""; cc.forceActiveFocus(); }
+                                                Text { visible: !pw.text; anchors.verticalCenter: parent.verticalCenter; text: "Password"; color: Theme.muted; font.family: Theme.sans; font.pixelSize: Theme.s(12) }
+                                            }
+                                            HoverButton {
+                                                anchors.right: parent.right; anchors.rightMargin: Theme.s(4)
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                width: Theme.s(74); height: Theme.s(28); radius: Theme.s(8)
+                                                color: Theme.white(0.07)
+                                                onClicked: cc.joinWifi(wrow.modelData, pw.text)
+                                                T { anchors.centerIn: parent; text: cc.pwBusy ? "Joining…" : "Join"; px: Theme.s(11); color: Theme.text2 }
+                                            }
+                                        }
+                                    }
+                                    T {
+                                        visible: wrow.asking && cc.pwError !== ""
+                                        Layout.leftMargin: Theme.s(10)
+                                        text: cc.pwError
+                                        px: Theme.s(11); color: Theme.red
+                                    }
                                 }
                             }
                         }
-                        T {
-                            visible: wrow.asking && cc.pwError !== ""
-                            Layout.leftMargin: Theme.s(10)
-                            text: cc.pwError
-                            px: Theme.s(11); color: Theme.red
-                        }
+                    }
+                    Rectangle {
+                        visible: wifiFlick.contentHeight > wifiFlick.height
+                        anchors.right: parent.right
+                        anchors.rightMargin: Theme.s(1)
+                        y: wifiFlick.visibleArea.yPosition * wifiFlick.height
+                        width: Theme.s(3)
+                        height: Math.max(Theme.s(24), wifiFlick.visibleArea.heightRatio * wifiFlick.height)
+                        radius: width / 2
+                        color: Theme.white(0.22)
+                        z: 5
                     }
                 }
                 T {
@@ -678,6 +1026,14 @@ Item {
                     text: "Couldn't pair with " + cc.btFailed + ". Put it in pairing mode and try again."
                     px: Theme.s(11); color: Theme.red
                 }
+                T {
+                    visible: cc.btOn && cc.btConnectError !== "" && !BtAgent.ask
+                    Layout.fillWidth: true
+                    Layout.leftMargin: Theme.s(8); Layout.rightMargin: Theme.s(8)
+                    wrapMode: Text.WordWrap
+                    text: "Couldn't connect to " + cc.btConnectError + ". Wake the device and try again."
+                    px: Theme.s(11); color: Theme.red
+                }
                 SectionLabel { visible: cc.btOn && cc.btDevices.length > 0; text: "Devices" }
                 Repeater {
                     model: cc.btOn ? cc.btDevices : []
@@ -685,6 +1041,8 @@ Item {
                         id: brow
                         required property var modelData
                         readonly property bool openOpts: cc.btOptsFor === modelData.address
+                        readonly property bool isConnecting: brow.modelData.state === BluetoothDeviceState.Connecting || cc.btConnectingAddr === brow.modelData.address
+                        readonly property bool isDisconnecting: brow.modelData.state === BluetoothDeviceState.Disconnecting
                         readonly property int bat: {
                             Peripherals.devices;
                             return cc.btBattery(brow.modelData);
@@ -696,7 +1054,11 @@ Item {
                             icon: cc.btIcon(brow.modelData)
                             iconColor: brow.modelData.connected ? Theme.text : Theme.muted
                             title: brow.modelData.name || brow.modelData.deviceName
-                            sub: brow.modelData.connected
+                            sub: brow.isConnecting
+                                 ? "Connecting…"
+                                 : brow.isDisconnecting
+                                 ? "Disconnecting…"
+                                 : brow.modelData.connected
                                  ? ("Connected" + (brow.bat >= 0 ? " · " + brow.bat + "%" : ""))
                                  : "Paired"
                             quickIcon: brow.modelData.connected ? Icons.power : ""
@@ -715,11 +1077,12 @@ Item {
                                 Layout.bottomMargin: Theme.s(4)
                                 spacing: Theme.s(8)
                                 SegmentButton {
-                                    label: brow.modelData.connected ? "Disconnect" : "Connect"
+                                    label: brow.isConnecting ? "Connecting…" : brow.modelData.connected ? "Disconnect" : "Connect"
                                     primary: !brow.modelData.connected
                                     onClicked: {
+                                        if (brow.isConnecting) return;
                                         cc.btOptsFor = "";
-                                        brow.modelData.connected ? brow.modelData.disconnect() : brow.modelData.connect();
+                                        brow.modelData.connected ? brow.modelData.disconnect() : cc.btConnect(brow.modelData);
                                     }
                                 }
                                 SegmentButton {
